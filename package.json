@@ -1,0 +1,23 @@
+{
+  "name": "agent-team",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24.0.0" },
+  "scripts": {
+    "dev": "node --watch server/index.js --dev",
+    "build": "vite build client --outDir ../dist --emptyOutDir",
+    "prestart": "npm run build",
+    "start": "node server/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.2.1",
+    "lucide-react": "^0.563.0",
+    "react": "^19.2.1",
+    "react-dom": "^19.2.1"
+  },
+  "devDependencies": {
+    "vite": "^7.2.2"
+  }
+}

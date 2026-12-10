@@ -1,0 +1,109 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+const path = process.env.DB_PATH || 'data/team.sqlite';
+if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+export const db = new DatabaseSync(path);
+db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
+
+export function initialize() {
+  for (const schema of ['core', 'spaces', 'resources']) {
+    db.exec(readFileSync(new URL('./' + schema + '.sql', import.meta.url), 'utf8'));
+  }
+}
+
+export const id = randomUUID;
+export function digest(token) {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+export function fail(status, message) {
+  throw Object.assign(new Error(message), { status });
+}
+
+export function requiredText(value, label, maxLength = 80) {
+  if (typeof value !== 'string' || !value.trim() || value.length > maxLength || value.includes('\0')) {
+    fail(400, label + '须为 1 至 ' + maxLength + ' 个字符');
+  }
+  return value.trim();
+}
+
+export function checkVersion(row, version) {
+  if (!row || !Number.isSafeInteger(version) || row.version !== version) {
+    fail(409, '数据已更新，请刷新后重试');
+  }
+}
+
+export function audit(req, action, event = {}) {
+  const executor = req.executor ?? (req.user.id ? 'member' : 'anonymous');
+  db.prepare(`INSERT INTO audit_events
+    (tenant_id,user_id,executor,action,result,space_id,shared_id,resource_id,version,target_id,detail)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(
+    req.user.tenant_id, req.user.id ?? null, executor, action, event.result ?? 'allowed',
+    event.space_id ?? null, event.shared_id ?? null, event.resource_id ?? null,
+    event.version ?? null, event.target_id ?? null, event.detail ?? null,
+  );
+}
+
+function identify(req) {
+  const token = req.headers.cookie?.match(/(?:^|;\s*)team_sid=([\da-f]{64})(?:;|$)/)?.[1];
+  if (!token) return;
+  req.sessionDigest = digest(token);
+  return db.prepare(`SELECT u.id, u.tenant_id, u.name, u.email, u.is_admin, u.version
+    FROM users u JOIN sessions s ON s.user_id=u.id
+    WHERE s.digest=? AND s.expires_at>? AND u.active=1`).get(req.sessionDigest, Date.now());
+}
+
+// Only use verified tenant objects for the scope of a refused operation.
+function logDenied(req, reason) {
+  const source = req.method === 'GET' ? req.query : req.body;
+  const spaceId = req.params.spaceId ?? source.space_id;
+  const hubId = req.params.hubId ?? source.shared_id;
+  const resourceId = req.route.path.startsWith('/api/resources/:id') ? req.params.id : null;
+  function owned(table, key) {
+    if (typeof key !== 'string') return null;
+    return db.prepare('SELECT id FROM ' + table + ' WHERE tenant_id=? AND id=?')
+      .get(req.user.tenant_id, key)?.id;
+  }
+  const action = req.route.path.replace(':decision', decisionLabel(req.params.decision));
+  audit(req, req.method + ' ' + action, {
+    result: 'denied', detail: reason, space_id: owned('spaces', spaceId),
+    shared_id: owned('hubs', hubId), resource_id: owned('resources', resourceId),
+  });
+}
+
+function decisionLabel(value) {
+  return ['apply', 'invite', 'approve', 'reject', 'accept', 'decline', 'cancel', 'leave', 'remove']
+    .includes(value) ? value : ':decision';
+}
+
+// All authenticated reads, authorization decisions and writes share a single snapshot.
+// Keep handlers synchronous so another request cannot enter an open transaction.
+export function route(handler, { publicAccess = false, optionalSession = false } = {}) {
+  return (req, res, next) => {
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      if (!publicAccess) {
+        req.user = identify(req);
+        if (!req.user && !optionalSession) fail(401, '请登录后继续');
+        if (req.get('X-Acting-User') && req.get('X-Acting-User') !== req.user?.id) {
+          fail(401, '登录账号已切换，请刷新页面');
+        }
+      }
+      const result = handler(req);
+      if (result instanceof Promise) throw new Error('Async transaction handler');
+      db.exec('COMMIT');
+      if (typeof result?.fileContent === 'string') {
+        res.attachment(result.fileName).type('text/plain').send(result.fileContent);
+      } else {
+        res.json(result ?? { ok: true });
+      }
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      if (req.user && [403, 404, 409].includes(error.status)) logDenied(req, error.message);
+      next(error);
+    }
+  };
+}

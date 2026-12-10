@@ -1,0 +1,112 @@
+import React, { useEffect, useState } from 'react';
+import { ScrollText } from 'lucide-react';
+import { api, Empty, formatTime, PageHeader, roleNames } from './ui.jsx';
+
+const operations = {
+  'tenant.create': '创建企业', 'session.login': '账号登录', 'session.logout': '退出登录',
+  'invite.create': '邀请企业成员', 'invite.revoke': '撤销邀请', 'invite.accept': '加入企业',
+  'user.enable': '启用成员', 'user.disable': '停用成员',
+  'space.create': '创建空间', 'space.rename': '重命名空间', 'member.add': '添加空间成员',
+  'member.role': '调整成员角色', 'member.remove': '移除成员', 'member.leave': '退出空间',
+  'transfer.request': '发起转让', 'transfer.accept': '接受转让', 'transfer.reject': '拒绝转让',
+  'transfer.cancel': '取消转让', 'hub.create': '创建共享空间', 'hub.dissolve': '解散共享空间',
+  'hub.apply': '申请加入', 'hub.invite': '邀请空间', 'hub.approve': '批准加入', 'hub.reject': '拒绝加入',
+  'hub.accept': '接受空间邀请', 'hub.decline': '拒绝空间邀请', 'hub.cancel': '撤销申请或邀请',
+  'hub.leave': '退出共享空间', 'hub.remove': '移除参与空间', 'resource.create': '创建资源',
+  'resource.list': '查询资源目录', 'resource.read': '查看资源', 'resource.update': '更新资源',
+  'resource.download': '下载资源', 'resource.acl': '调整成员资源权限', 'grant.create': '发布共享授权',
+  'grant.update': '修改共享授权', 'grant.revoke': '撤回共享授权', 'draft.submit': '提交修订',
+  'draft.approve': '通过修订', 'draft.reject': '拒绝修订', 'export.queue': '提交导出',
+  'export.ready': '完成导出', 'export.cancel': '取消导出', 'export.download': '下载导出文件',
+};
+
+const terms = {
+  ...roleNames, all: '全部', none: '禁止访问', inherit: '跟随角色', read: '只读', write: '读写',
+  download: '下载', new: '未加入', pending: '待审批', invited: '已邀请', active: '已加入',
+  left: '已退出', rejected: '已结束',
+};
+
+const requests = {
+  'GET /api/resources': '查询资源目录', 'GET /api/resources/:id': '查看资源',
+  'GET /api/resources/:id/download': '下载资源', 'POST /api/resources/:id/exports': '提交导出',
+  'GET /api/exports/:id/download': '下载导出文件', 'PUT /api/resources/:id': '修改资源',
+  'POST /api/resources/:id/grants': '发布共享授权', 'PUT /api/grants/:id': '修改共享授权',
+  'DELETE /api/grants/:id': '撤回共享授权', 'POST /api/drafts/:id/review': '审核修订',
+  'GET /api/audit': '查看审计记录',
+};
+
+function actionName(action) {
+  if (action.startsWith('POST /api/hubs/:hubId/spaces/:spaceId/')) {
+    return operations['hub.' + action.split('/').at(-1)] || action;
+  }
+  return operations[action] || requests[action] || action;
+}
+
+function operationDetail(event, directory) {
+  if (!event.detail || event.action === 'resource.create') return '';
+  if (!/^(member|hub|grant)\.|^resource\.acl$/.test(event.action)) return event.detail;
+  return event.detail.split(' ').map(word => Object.hasOwn(terms, word)
+    ? terms[word] : directory.find(space => space.id === word)?.name || word).join(' ');
+}
+
+export default function AuditPage({ data, space }) {
+  const [all, setAll] = useState(!!data.user.is_admin);
+  const [result, setResult] = useState('');
+  const [history, setHistory] = useState(null);
+  const [error, setError] = useState('');
+  const [page, setPage] = useState([]);
+  const canManage = space && ['owner', 'admin'].includes(space.role);
+  const query = new URLSearchParams();
+  if (!all && space) query.set('space_id', space.id);
+  if (result) query.set('result', result);
+  if (page.length) query.set('before', page.at(-1));
+  const path = '/audit?' + query;
+  useEffect(() => {
+    let active = true;
+    setError('');
+    setHistory(null);
+    api(path).then(response => {
+      if (active) setHistory(response);
+    }).catch(err => { if (active) setError(err.message); });
+    return () => { active = false; };
+  }, [path, data]);
+
+  return <>
+    <PageHeader title="审计日志" description="按时间查看成员操作、授权结果和资源访问路径。" />
+    <div className="panel">
+      <div className="toolbar">
+        {!!data.user.is_admin && space && <select aria-label="审计范围" value={all ? 'tenant' : 'space'}
+          onChange={event => { setPage([]); setAll(event.target.value === 'tenant'); }}>
+          <option value="tenant">整个企业</option>
+          <option value="space">{space.name}</option>
+        </select>}
+        {!data.user.is_admin && canManage && <strong>{space.name}</strong>}
+        <select aria-label="授权结果" value={result} onChange={event => { setPage([]); setResult(event.target.value); }}>
+          <option value="">全部结果</option><option value="allowed">允许</option><option value="denied">拒绝</option>
+        </select>
+      </div>
+      {error && <div className="error">{error}</div>}
+      {history && (history.events.length ? <div className="table-wrap"><table className="audit-table">
+        <thead><tr><th>时间</th><th>操作人</th><th>操作</th><th>范围与对象</th><th>结果</th></tr></thead>
+        <tbody>{history.events.map(event => {
+          const pathLabel = [event.space_name, event.shared_name, event.resource_name, event.target_name]
+            .filter(Boolean).join(' / ');
+          return <tr key={event.id}>
+            <td className="muted" title={event.created_at}>{formatTime(event.created_at)}</td>
+            <td>{event.actor_name || '未认证'}{event.executor === 'worker' && ' · 后台任务'}</td>
+            <td className="audit-action" title={event.action}>{actionName(event.action)}</td>
+            <td className="audit-path">{pathLabel || data.tenant.name}
+              {event.version != null && <span className="muted"> · v{event.version}</span>}
+              {event.detail && <div className="muted small-text">{operationDetail(event, data.directory)}</div>}
+            </td>
+            <td>{event.result === 'denied' ? <span className="badge red">拒绝</span> : <span className="badge green">允许</span>}</td>
+          </tr>;
+        })}</tbody>
+      </table></div> : <Empty title="暂无匹配的审计记录" icon={ScrollText} />)}
+      {history && (page.length > 0 || history.more) && <div className="toolbar">
+        <button className="btn small" disabled={!page.length} onClick={() => setPage(page.slice(0, -1))}>上一页</button>
+        <button className="btn small" disabled={!history.more} onClick={() => setPage([...page, history.events.at(-1).id])}>下一页</button>
+      </div>}
+    </div>
+  </>;
+}

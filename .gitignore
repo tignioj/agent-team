@@ -1,0 +1,11 @@
+node_modules/
+dist/
+data/
+.env
+*.sqlite*
+*.db
+*.db-wal
+*.db-shm
+.playwright-cli/
+output/playwright/
+.DS_Store
