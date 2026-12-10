@@ -3,6 +3,7 @@ import { db, fail, initialize, route } from './core.js';
 import registerAccounts from './accounts.js';
 import registerSpaces from './spaces.js';
 import registerResources from './resources.js';
+import registerKnowledge from './knowledge.js';
 
 function auditHistory(req) {
   const { space_id: spaceId, result, before } = req.query;
@@ -31,13 +32,14 @@ function auditHistory(req) {
   }
   const events = db.prepare(`SELECT a.*, r.space_id AS source_space_id,
     u.name AS actor_name,s.name AS space_name,
-    h.name AS shared_name,r.name AS resource_name,t.name AS target_name
+    h.name AS shared_name,coalesce(v.name, r.name) AS resource_name,t.name AS target_name
     FROM audit_events a
     LEFT JOIN users u ON a.user_id=u.id AND u.tenant_id=a.tenant_id
     LEFT JOIN users t ON a.target_id=t.id AND t.tenant_id=a.tenant_id
     LEFT JOIN spaces s ON a.space_id=s.id AND s.tenant_id=a.tenant_id
     LEFT JOIN hubs h ON a.shared_id=h.id AND h.tenant_id=a.tenant_id
     LEFT JOIN resources r ON a.resource_id=r.id AND r.tenant_id=a.tenant_id
+    LEFT JOIN resource_versions v ON v.tenant_id=a.tenant_id AND v.resource_id=a.resource_id AND v.version=a.version
     WHERE ${clauses.join(' AND ')} ORDER BY a.id DESC LIMIT 51`).all(...values);
   // A refused access attempt must not turn the audit log into a resource directory.
   for (const event of events) {
@@ -75,7 +77,14 @@ export function createApp() {
       if (!req.is('application/json')) fail(415, '请使用 JSON 请求');
     }
     next();
-  }, express.json({ limit: '1mb' }), (req, res, next) => {
+  });
+  // Escaping a 512 KiB text file for JSON can more than double its wire size.
+  const normalJson = express.json({ limit: '1mb' });
+  const documentJson = express.json({ limit: '4mb' });
+  app.use('/api', (req, res, next) => {
+    const upload = /^\/resources\/[^/]+\/documents(?:\/[^/]+)?\/?$/.test(req.path);
+    (upload ? documentJson : normalJson)(req, res, next);
+  }, (req, res, next) => {
     req.body ??= {};
     if (Array.isArray(req.body)) fail(400, '请求体格式错误');
     next();
@@ -83,6 +92,7 @@ export function createApp() {
   registerAccounts(app);
   registerSpaces(app);
   registerResources(app);
+  registerKnowledge(app);
   app.get('/api/audit', route(auditHistory));
   app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在' }));
   app.use((error, req, res, next) => {

@@ -18,12 +18,16 @@ const operations = {
   'grant.update': '修改共享授权', 'grant.revoke': '撤回共享授权', 'draft.submit': '提交修订',
   'draft.approve': '通过修订', 'draft.reject': '拒绝修订', 'export.queue': '提交导出',
   'export.ready': '完成导出', 'export.cancel': '取消导出', 'export.download': '下载导出文件',
+  'kb.delete': '删除知识库', 'document.create': '新增文档', 'document.update': '更新文档',
+  'document.remove': '移除文档', 'document.submit': '提交文档修订', 'document.list': '查看文档列表',
+  'document.search': '检索文档', 'document.read': '读取文档原文', 'document.download': '下载文档',
+  'document.retry': '重试文档索引', 'document.index': '完成文档索引', 'document.failed': '文档索引失败',
 };
 
 const terms = {
   ...roleNames, all: '全部', none: '禁止访问', inherit: '跟随角色', read: '只读', write: '读写',
   download: '下载', new: '未加入', pending: '待审批', invited: '已邀请', active: '已加入',
-  left: '已退出', rejected: '已结束',
+  left: '已退出', rejected: '已结束', search: '检索片段', original: '读取原文',
 };
 
 const requests = {
@@ -32,6 +36,14 @@ const requests = {
   'GET /api/exports/:id/download': '下载导出文件', 'PUT /api/resources/:id': '修改资源',
   'POST /api/resources/:id/grants': '发布共享授权', 'PUT /api/grants/:id': '修改共享授权',
   'DELETE /api/grants/:id': '撤回共享授权', 'POST /api/drafts/:id/review': '审核修订',
+  'DELETE /api/resources/:id': '删除知识库',
+  'GET /api/resources/:id/documents': '查看文档列表', 'POST /api/resources/:id/documents': '新增文档',
+  'GET /api/resources/:id/documents/search': '检索文档',
+  'GET /api/resources/:id/documents/:docId': '读取文档原文',
+  'PUT /api/resources/:id/documents/:docId': '更新文档',
+  'DELETE /api/resources/:id/documents/:docId': '移除文档',
+  'POST /api/resources/:id/documents/:docId/retry': '重试文档索引',
+  'GET /api/resources/:id/documents/:docId/download': '下载文档',
   'GET /api/audit': '查看审计记录',
 };
 

@@ -9,8 +9,30 @@ export const db = new DatabaseSync(path);
 db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
 
 export function initialize() {
-  for (const schema of ['core', 'spaces', 'resources']) {
-    db.exec(readFileSync(new URL('./' + schema + '.sql', import.meta.url), 'utf8'));
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const schema of ['core', 'spaces', 'resources', 'knowledge']) {
+      db.exec(readFileSync(new URL('./' + schema + '.sql', import.meta.url), 'utf8'));
+    }
+    // Upgrade existing phase-one databases atomically. Preserve legacy KB descriptions.
+    function addColumn(table, column, declaration) {
+      if (db.prepare('PRAGMA table_info(' + table + ')').all().some(c => c.name === column)) return false;
+      db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + column + ' ' + declaration);
+      return true;
+    }
+    addColumn('resources', 'deleted_at', 'TEXT');
+    if (addColumn('resource_versions', 'name', 'TEXT')) {
+      db.exec('UPDATE resource_versions SET name = (SELECT name FROM resources WHERE id = resource_id)');
+    }
+    for (const table of ['resource_acl', 'grants']) {
+      for (const action of ['can_search', 'can_read']) {
+        addColumn(table, action, 'INTEGER NOT NULL DEFAULT 1 CHECK (' + action + ' IN (0,1))');
+      }
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
   }
 }
 

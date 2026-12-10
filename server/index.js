@@ -1,4 +1,5 @@
 import express from 'express';
+import { Worker } from 'node:worker_threads';
 import { resolve } from 'node:path';
 import { createApp } from './app.js';
 import { processNextJob } from './resources.js';
@@ -25,6 +26,20 @@ if (process.argv.includes('--dev')) {
 }
 
 app.listen(port, host, () => console.log('同域已启动 http://' + host + ':' + port));
+// A worker owns a separate connection to the same SQLite file. An in-memory
+// database is process-local, so keep its development queue on this connection.
+if (process.env.DB_PATH === ':memory:') {
+  const { startIndexing } = await import('./indexing.js');
+  startIndexing();
+} else {
+  function startWorker() {
+    const worker = new Worker(new URL('./index-worker.js', import.meta.url));
+    worker.on('error', err => console.error('知识库后台线程异常', err));
+    worker.once('exit', () => setTimeout(startWorker, 3000).unref());
+    worker.unref();
+  }
+  startWorker();
+}
 setInterval(() => {
   try {
     processNextJob();

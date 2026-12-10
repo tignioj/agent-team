@@ -4,12 +4,46 @@ import { api, Avatar, Confirm, Empty, Form, Modal, roleNames } from './ui.jsx';
 
 const permissions = { inherit: '跟随角色', none: '禁止访问', read: '只读', write: '可读写' };
 
+function actionValues(resource, access, values) {
+  const actions = { can_download: values.download === 'on' };
+  if (resource.kind === 'kb' && ['read', 'write'].includes(access)) {
+    actions.can_search = values.search === 'on';
+    actions.can_read = values.read === 'on';
+  }
+  return actions;
+}
+
+function ActionFields({ resource, item }) {
+  const kb = resource.kind === 'kb';
+  return <div className="resource-actions">
+    {kb && <>
+      <label className="row"><input type="checkbox" name="search" defaultChecked={!!(item?.can_search ?? true)} />检索片段</label>
+      <label className="row"><input type="checkbox" name="read" defaultChecked={!!(item?.can_read ?? true)} />读取文档原文</label>
+    </>}
+    <label className="row"><input type="checkbox" name="download" defaultChecked={!!item?.can_download} />
+      {kb ? '下载文档和导出简介' : '允许下载和导出'}</label>
+    {kb && <p className="muted small-text">成员可查看简介和文档列表。检索片段可能包含短文全文，下载权限可单独获取完整原文。</p>}
+  </div>;
+}
+
+function permissionLabel(resource, item) {
+  if (!['read', 'write'].includes(item.access)) return permissions[item.access];
+  const labels = [permissions[item.access]];
+  if (resource.kind === 'kb') {
+    if (item.can_search) labels.push('检索片段');
+    if (item.can_read) labels.push('读取原文');
+    if (!item.can_search && !item.can_read && !item.can_download) labels.push('无文档读取权限');
+  }
+  if (item.can_download) labels.push('下载');
+  return labels.join('、');
+}
+
 function MemberForm({ item, resource, onClose, saved }) {
   const [access, setAccess] = useState(item.access);
   return <Modal title={'设置权限 · ' + item.name} onClose={onClose}>
     <Form submitLabel="保存权限" onCancel={onClose} onSave={async values => {
       await api('/resources/' + resource.id + '/members/' + item.user_id, {
-        method: 'PUT', body: { access, can_download: values.download === 'on', version: item.version },
+        method: 'PUT', body: { access, ...actionValues(resource, access, values), version: item.version },
       });
       saved('成员权限已更新');
     }}>
@@ -18,8 +52,7 @@ function MemberForm({ item, resource, onClose, saved }) {
           {Object.entries(permissions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select>
       </label>
-      {['read', 'write'].includes(access) && <label className="row">
-        <input type="checkbox" name="download" defaultChecked={!!item.can_download} />允许下载和导出</label>}
+      {['read', 'write'].includes(access) && <ActionFields resource={resource} item={item} />}
     </Form>
   </Modal>;
 }
@@ -32,7 +65,7 @@ function GrantForm({ item, resource, data, hubs, onClose, saved }) {
     const path = item ? '/grants/' + item.id : '/resources/' + resource.id + '/grants';
     await api(path, { method: item ? 'PUT' : 'POST', body: {
       shared_id: hub, target_space_id: values.space || null, role: values.role,
-      can_download: values.download === 'on', access: values.access,
+      ...actionValues(resource, values.access, values), access: values.access,
       resource_version: Number(values.version), version: item?.version,
     } });
     saved(item ? '共享授权已更新' : '已发布到共享空间');
@@ -59,8 +92,8 @@ function GrantForm({ item, resource, data, hubs, onClose, saved }) {
       <label className="field">访问权限<select name="access" defaultValue={item?.access || 'read'}>
         <option value="read">只读</option><option value="write">可读写 · 提交修订供审核</option>
       </select></label>
-      <label className="row"><input type="checkbox" name="download" defaultChecked={!!item?.can_download} />允许下载和导出</label>
-      <p className="muted small-text">共享固定在所选版本。匹配多条授权时，优先按具体空间、再按具体角色选择。访客仅可读取及按授权下载。</p>
+      <ActionFields resource={resource} item={item} />
+      <p className="muted small-text">共享固定在所选版本。{resource.kind === 'kb' && '仅本空间可见的文档不会共享。'}匹配多条授权时，优先按具体空间、再按具体角色选择。访客不能提交修订。</p>
     </Form>
   </Modal>;
 }
@@ -87,7 +120,7 @@ export default function Permissions({ resource, data, hubs, reload, notify, open
         <tbody>{resource.grants.map(grant => <tr key={grant.id}>
           <td>{grant.shared_name}</td><td>v{grant.resource_version}</td>
           <td>{grant.target_space_name || '全部参与空间'} · {roleNames[grant.role] || '所有角色'}</td>
-          <td>{permissions[grant.access]}{grant.can_download ? '、下载' : ''}</td>
+          <td className="resource-permissions">{permissionLabel(resource, grant)}</td>
           <td><div className="row">
             <button className="btn small" onClick={() => setModal({ type: 'grant', item: grant })}>修改</button>
             <button className="btn small ghost red-text" onClick={() => setModal({ type: 'revoke', item: grant })}>撤回</button>
@@ -102,7 +135,7 @@ export default function Permissions({ resource, data, hubs, reload, notify, open
       <h3 className="panel-title row"><UsersRound size={17} />本空间成员权限</h3>
       {resource.members.length ? resource.members.map(item => <div key={item.user_id} className="list-item row between">
         <div className="row"><Avatar name={item.name} /><strong>{item.name}</strong><span className="muted">{roleNames[item.role]}</span></div>
-        <div className="row"><span>{permissions[item.access]}{item.can_download ? '、下载' : ''}</span>
+        <div className="row"><span>{permissionLabel(resource, item)}</span>
           <button className="icon-btn" aria-label={'设置权限 ' + item.name} onClick={() => setModal({ type: 'member', item })}><Pencil size={15} /></button>
         </div>
       </div>) : <p className="list-item muted">空间目前只有所有者。添加成员后，可在这里调整单项资源的访问权限。</p>}

@@ -1,11 +1,8 @@
-import { db, route, fail, audit, id, digest, requiredText, checkVersion } from './core.js';
-
-function context(input) {
-  return {
-    space_id: requiredText(input.space_id, '访问空间'),
-    shared_id: input.shared_id == null ? null : requiredText(input.shared_id, '共享空间'),
-  };
-}
+import { db, route, fail, audit, id, requiredText, checkVersion } from './core.js';
+import {
+  context, activeMember, visibleResources, requireResource, ownedResource, recordVersion, readVersion, requestedVersion,
+} from './resource-access.js';
+import { applyDocumentDraft } from './knowledge.js';
 
 function contentOf(input) {
   if (typeof input.content !== 'string' || input.content.length > 65536 || input.content.includes('\0')) {
@@ -14,127 +11,12 @@ function contentOf(input) {
   return input.content;
 }
 
-function activeMember(user, path) {
-  return db.prepare(`
-    SELECT m.role FROM members m
-    JOIN users u ON u.tenant_id = m.tenant_id AND u.id = m.user_id AND u.active = 1
-    WHERE m.tenant_id = ? AND m.user_id = ? AND m.space_id = ?
-      AND (? IS NULL OR EXISTS (
-        SELECT 1 FROM participation p JOIN hubs h ON h.id = p.hub_id
-        WHERE p.tenant_id = m.tenant_id AND p.hub_id = ? AND p.space_id = m.space_id
-          AND p.status = 'active' AND h.dissolved_at IS NULL
-      ))
-  `).get(user.tenant_id, user.id, path.space_id, path.shared_id, path.shared_id);
-}
-
-// Resolve a single path and a single publication before searching or fetching any content.
-// Space-specific grants take precedence over global ones, then role-specific over all roles.
-function visibleResources(user, path, resourceId = null, query = '') {
-  const member = activeMember(user, path);
-  if (!member) return null;
-
-  const rows = db.prepare(`
-    SELECT r.id, r.name, r.kind, r.space_id, s.name AS space_name,
-      v.version, v.created_at AS updated_at, g.id AS grant_id,
-      g.access AS grant_access, g.can_download AS grant_download,
-      acl.access AS local_access, acl.can_download AS local_download,
-      (SELECT count(*) FROM drafts d WHERE d.resource_id = r.id AND d.status = 'pending'
-        AND ($hub IS NULL OR (d.author_id = $user AND d.space_id = $space AND d.grant_id = g.id))
-      ) AS pending_count
-    FROM resources r
-    JOIN spaces s ON s.id = r.space_id
-    LEFT JOIN resource_acl acl ON acl.resource_id = r.id AND acl.user_id = $user AND acl.space_id = $space
-    LEFT JOIN grants g ON g.id = (
-      SELECT candidate.id FROM grants candidate
-      WHERE candidate.tenant_id = r.tenant_id AND candidate.shared_id = $hub
-        AND candidate.resource_id = r.id AND candidate.active = 1
-        AND (candidate.target_space_id IS NULL OR candidate.target_space_id = $space)
-        AND candidate.role IN ('all', $role)
-      ORDER BY (candidate.target_space_id IS NOT NULL) DESC, (candidate.role <> 'all') DESC
-      LIMIT 1
-    )
-    JOIN resource_versions v ON v.tenant_id = r.tenant_id AND v.resource_id = r.id
-      AND v.version = coalesce(g.resource_version, r.version)
-    WHERE r.tenant_id = $tenant AND ($resource IS NULL OR r.id = $resource)
-      AND ($role = 'owner' OR coalesce(acl.access, 'inherit') <> 'none')
-      AND (($hub IS NULL AND r.space_id = $space) OR
-        (g.id IS NOT NULL AND EXISTS (
-          SELECT 1 FROM participation src WHERE src.tenant_id = r.tenant_id
-            AND src.hub_id = $hub AND src.space_id = r.space_id AND src.status = 'active'
-        )))
-      AND ($q = '' OR instr(lower(r.name), lower($q)) OR instr(lower(v.content), lower($q)))
-    ORDER BY v.created_at DESC, r.rowid DESC
-  `).all({
-    tenant: user.tenant_id, user: user.id, role: member.role,
-    space: path.space_id, hub: path.shared_id, resource: resourceId, q: query,
-  });
-
-  return rows.map(row => {
-    const custom = member.role !== 'owner' && row.local_access && row.local_access !== 'inherit';
-    const localWrite = custom ? row.local_access === 'write' : member.role !== 'viewer';
-    const localDownload = custom ? Boolean(row.local_download) : member.role !== 'viewer';
-    const can_write = path.shared_id
-      ? member.role !== 'viewer' && localWrite && row.grant_access === 'write'
-      : localWrite;
-    const can_download = path.shared_id
-      ? (!custom || localDownload) && Boolean(row.grant_download)
-      : localDownload;
-    const can_review = !path.shared_id && can_write && ['owner', 'admin'].includes(member.role);
-    return {
-      id: row.id, name: row.name, kind: row.kind, space_id: row.space_id, space_name: row.space_name,
-      version: row.version, updated_at: row.updated_at, can_write, can_download, can_review,
-      can_manage: !path.shared_id && member.role === 'owner',
-      pending_count: path.shared_id || can_review ? row.pending_count : 0, grant_id: row.grant_id,
-    };
-  });
-}
-
-function requireResource(user, path, resourceId) {
-  const resource = visibleResources(user, path, resourceId)?.[0];
-  if (!resource) fail(403, '资源不可用或没有访问权限');
-  return resource;
-}
-
-function ownedResource(user, resourceId) {
-  const resource = db.prepare(`
-    SELECT r.* FROM resources r JOIN spaces s ON s.id = r.space_id
-    WHERE r.tenant_id = ? AND r.id = ? AND s.owner_id = ?
-  `).get(user.tenant_id, resourceId, user.id);
-  if (!resource) fail(403, '仅来源空间所有者可管理资源授权');
-  return resource;
-}
-
-function recordVersion(user, resourceId, version, content) {
-  db.prepare(`
-    INSERT INTO resource_versions (tenant_id, resource_id, version, content, digest, author_id)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(user.tenant_id, resourceId, version, content, digest(content), user.id);
-  db.prepare('UPDATE resources SET version = ?, updated_at = CURRENT_TIMESTAMP WHERE tenant_id = ? AND id = ?')
-    .run(version, user.tenant_id, resourceId);
-  return { id: resourceId, version };
-}
-
-function readVersion(user, resourceId, version) {
-  const record = db.prepare(`
-    SELECT content FROM resource_versions WHERE tenant_id = ? AND resource_id = ? AND version = ?
-  `).get(user.tenant_id, resourceId, version);
-  if (!record) fail(404, '资源版本不存在');
-  return record.content;
-}
-
-function requestedVersion(path, resource, query) {
-  if (query.version == null) return resource.version;
-  if (typeof query.version !== 'string' || !/^[1-9]\d*$/.test(query.version)) fail(400, '版本号无效');
-  const version = Number(query.version);
-  if (!Number.isSafeInteger(version)) fail(400, '版本号无效');
-  if (path.shared_id && version !== resource.version) fail(403, '当前共享授权仅允许访问指定版本');
-  return version;
-}
-
 function resourceDetails(req, path, resource) {
   const { user } = req;
   const version = requestedVersion(path, resource, req.query);
   const content = readVersion(user, resource.id, version);
+  const name = db.prepare('SELECT name FROM resource_versions WHERE tenant_id = ? AND resource_id = ? AND version = ?')
+    .get(user.tenant_id, resource.id, version).name ?? resource.name;
   const versions = db.prepare(`
     SELECT v.version, v.created_at, u.name AS author_name FROM resource_versions v
     JOIN users u ON u.id = v.author_id
@@ -143,29 +25,33 @@ function resourceDetails(req, path, resource) {
   `).all(user.tenant_id, resource.id, path.shared_id, version);
   const members = resource.can_manage ? db.prepare(`
     SELECT m.user_id, u.name, m.role, coalesce(a.access, 'inherit') AS access,
-      coalesce(a.version, 0) AS version, coalesce(a.can_download, 0) AS can_download
+      coalesce(a.version, 0) AS version, coalesce(a.can_download, 0) AS can_download,
+      coalesce(a.can_search, 1) AS can_search, coalesce(a.can_read, 1) AS can_read
     FROM members m JOIN users u ON u.id = m.user_id
     LEFT JOIN resource_acl a ON a.resource_id = ? AND a.user_id = m.user_id
     WHERE m.tenant_id = ? AND m.space_id = ? AND m.role <> 'owner' ORDER BY u.name
   `).all(resource.id, user.tenant_id, path.space_id) : [];
   const grants = resource.can_manage ? db.prepare(`
     SELECT g.id, g.shared_id, h.name AS shared_name, g.target_space_id, s.name AS target_space_name,
-      g.role, g.access, g.can_download, g.resource_version, g.version
+      g.role, g.access, g.can_download, g.can_search, g.can_read, g.resource_version, g.version
     FROM grants g JOIN hubs h ON h.id = g.shared_id LEFT JOIN spaces s ON s.id = g.target_space_id
     WHERE g.tenant_id = ? AND g.resource_id = ? AND g.active = 1 AND h.dissolved_at IS NULL
     ORDER BY h.name, s.name, g.role
   `).all(user.tenant_id, resource.id) : [];
   const drafts = db.prepare(`
     SELECT d.id, d.content, u.name AS author_name, d.status, d.base_version, d.shared_id,
-      d.version, d.created_at, s.name AS space_name
+      d.version, d.created_at, s.name AS space_name, dd.operation, dd.name, dd.document_id
     FROM drafts d JOIN users u ON u.id = d.author_id JOIN spaces s ON s.id = d.space_id
+    LEFT JOIN document_drafts dd ON dd.draft_id = d.id
     WHERE d.tenant_id = ? AND d.resource_id = ? AND d.status = 'pending'
-      AND (? OR (d.author_id = ? AND d.space_id = ? AND d.grant_id = ?))
+      AND ((? AND (dd.draft_id IS NULL OR ?)) OR (d.author_id = ? AND d.space_id = ? AND d.grant_id = ?))
     ORDER BY d.created_at DESC
-  `).all(user.tenant_id, resource.id, Number(resource.can_review), user.id, path.space_id, resource.grant_id);
+  `).all(user.tenant_id, resource.id, Number(resource.can_review), Number(resource.can_read),
+    user.id, path.space_id, resource.grant_id).map(({ operation, name, document_id, ...draft }) =>
+    operation ? { ...draft, document: { operation, name, document_id } } : draft);
   audit(req, 'resource.read', { ...path, resource_id: resource.id, version });
   return {
-    ...resource, content, versions, members, grants, drafts, version,
+    ...resource, name, content, versions, members, grants, drafts, version,
     can_write: resource.can_write && version === resource.version,
   };
 }
@@ -189,6 +75,10 @@ function editResource(req) {
     return { id: draftId, status: 'pending' };
   }
 
+  if (resource.kind === 'kb' && body.name !== undefined) {
+    db.prepare('UPDATE resources SET name = ? WHERE tenant_id = ? AND id = ?')
+      .run(requiredText(body.name, '知识库名称'), user.tenant_id, resource.id);
+  }
   const result = recordVersion(user, resource.id, resource.version + 1, content);
   audit(req, 'resource.update', { ...path, resource_id: resource.id, version: result.version });
   return result;
@@ -207,6 +97,8 @@ function reviewDraft(req) {
   if (draft.status !== 'pending') fail(409, '申请已处理或权限已撤回');
   if (!['approve', 'reject'].includes(body.decision)) fail(400, '请选择通过或拒绝');
 
+  const document = db.prepare('SELECT * FROM document_drafts WHERE draft_id = ?').get(draft.id);
+  if (document && !resource.can_read) fail(403, '审核文档需要原文访问权限');
   const approved = body.decision === 'approve';
   if (approved) {
     const author = { id: draft.author_id, tenant_id: user.tenant_id };
@@ -215,7 +107,8 @@ function reviewDraft(req) {
     if (resource.version !== draft.base_version || current.version !== draft.base_version) {
       fail(409, '基准版本已变化，请基于最新发布版本合并并重新提交');
     }
-    recordVersion(author, resource.id, resource.version + 1, draft.content);
+    if (document) applyDocumentDraft(req, draft, document, current, resource);
+    else recordVersion(author, resource.id, resource.version + 1, draft.content);
   }
   const status = approved ? 'approved' : 'rejected';
   db.prepare('UPDATE drafts SET status = ?, version = version + 1 WHERE id = ?').run(status, draft.id);
@@ -234,7 +127,20 @@ function accessOptions(body, local) {
     fail(400, '下载权限须为布尔值');
   }
   const download = ['read', 'write'].includes(access) && body.can_download === true;
-  return { access, download: Number(download) };
+  for (const key of ['can_search', 'can_read']) {
+    if (body[key] !== undefined && typeof body[key] !== 'boolean') fail(400, '文档权限须为布尔值');
+  }
+  return { access, download: Number(download), search: Number(body.can_search !== false), read: Number(body.can_read !== false) };
+}
+
+function permissionDetail(resource, access, download, search, read) {
+  const actions = [access];
+  if (resource.kind === 'kb' && ['read', 'write'].includes(access)) {
+    if (search) actions.push('search');
+    if (read) actions.push('original');
+  }
+  if (download) actions.push('download');
+  return actions.join(' + ');
 }
 
 function setMemberAccess(req) {
@@ -247,17 +153,18 @@ function setMemberAccess(req) {
   `).get(resource.id, user.tenant_id, resource.space_id, params.userId);
   if (!member || member.role === 'owner') fail(400, '请选择本空间的非所有者成员');
   checkVersion(member, body.version);
-  const { access, download } = accessOptions(body, true);
+  const { access, download, search, read } = accessOptions(body, true);
   db.prepare(`
-    INSERT INTO resource_acl (tenant_id, resource_id, space_id, user_id, access, can_download)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO resource_acl (tenant_id, resource_id, space_id, user_id, access, can_download, can_search, can_read)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (tenant_id, resource_id, user_id) DO UPDATE SET
-      access = excluded.access, can_download = excluded.can_download, version = version + 1
-  `).run(user.tenant_id, resource.id, resource.space_id, params.userId, access, download);
+      access = excluded.access, can_download = excluded.can_download,
+      can_search = excluded.can_search, can_read = excluded.can_read, version = version + 1
+  `).run(user.tenant_id, resource.id, resource.space_id, params.userId, access, download, search, read);
   cancelWork(user.tenant_id, 'space_id = ? AND resource_id = ?', [resource.space_id, resource.id], params.userId);
   audit(req, 'resource.acl', {
     space_id: resource.space_id, resource_id: resource.id, target_id: params.userId,
-    version: resource.version, detail: access + (download ? ' + download' : ''),
+    version: resource.version, detail: permissionDetail(resource, access, download, search, read),
   });
   return { version: member.version + 1 };
 }
@@ -280,8 +187,9 @@ function saveGrant(req, existing) {
   const target = targetId == null ? null : requiredText(targetId, '授权对象');
   const role = body.role ?? existing?.role ?? 'all';
   if (!['all', 'owner', 'admin', 'editor', 'viewer'].includes(role)) fail(400, '授权角色无效');
-  const { access, download } = accessOptions({
-    access: existing?.access, can_download: Boolean(existing?.can_download), ...body,
+  const { access, download, search, read } = accessOptions({
+    access: existing?.access, can_download: Boolean(existing?.can_download),
+    can_read: existing?.can_read !== 0, can_search: existing?.can_search !== 0, ...body,
   }, false);
   const version = body.resource_version ?? existing?.resource_version;
   if (!Number.isSafeInteger(version) || version < 1) fail(400, '请选择有效版本');
@@ -301,9 +209,15 @@ function saveGrant(req, existing) {
   if (duplicate) fail(409, '该受众已有授权，请编辑已有授权');
   if (existing) {
     db.prepare(`
-      UPDATE grants SET target_space_id = ?, role = ?, access = ?, can_download = ?, resource_version = ?,
+      UPDATE grants SET target_space_id = ?, role = ?, access = ?, can_download = ?, resource_version = ?, can_search = ?, can_read = ?,
         version = version + 1 WHERE id = ?
-    `).run(target, role, access, download, version, grantId);
+    `).run(target, role, access, download, version, search, read, grantId);
+    if (!read && existing.can_read) {
+      db.prepare(`UPDATE drafts SET status = 'cancelled', version = version + 1
+        WHERE tenant_id = ? AND grant_id = ? AND status = 'pending'
+          AND id IN (SELECT draft_id FROM document_drafts WHERE operation <> 'create')`)
+        .run(user.tenant_id, grantId);
+    }
     const audienceChanged = target !== existing.target_space_id || role !== existing.role;
     if (audienceChanged || access !== 'write') {
       cancelWork(user.tenant_id, 'grant_id = ?', [grantId]);
@@ -313,12 +227,12 @@ function saveGrant(req, existing) {
   } else {
     db.prepare(`
       INSERT INTO grants (id, tenant_id, shared_id, resource_id, resource_version,
-        target_space_id, role, access, can_download) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(grantId, user.tenant_id, sharedId, resource.id, version, target, role, access, download);
+        target_space_id, role, access, can_download, can_search, can_read) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(grantId, user.tenant_id, sharedId, resource.id, version, target, role, access, download, search, read);
   }
   audit(req, existing ? 'grant.update' : 'grant.create', {
     space_id: resource.space_id, shared_id: sharedId, resource_id: resource.id, version,
-    target_id: grantId, detail: [target ?? 'all', role, access, download ? 'download' : ''].filter(Boolean).join(' / '),
+    target_id: grantId, detail: [target ?? 'all', role, permissionDetail(resource, access, download, search, read)].join(' / '),
   });
   return { id: grantId, version: (existing?.version ?? 0) + 1 };
 }
@@ -461,6 +375,22 @@ export default function registerResources(app) {
     return resourceDetails(req, path, requireResource(req.user, path, req.params.id));
   }));
   app.put('/api/resources/:id', route(editResource));
+  app.delete('/api/resources/:id', route(req => {
+    const path = context(req.body);
+    const resource = requireResource(req.user, path, req.params.id);
+    if (!resource.can_manage || resource.kind !== 'kb') fail(403, '仅来源空间所有者可删除知识库');
+    checkVersion(resource, req.body.version);
+    const key = [req.user.tenant_id, resource.id];
+    for (const grant of db.prepare('SELECT * FROM grants WHERE tenant_id = ? AND resource_id = ? AND active = 1').all(...key)) {
+      retireGrant(req, grant);
+    }
+    cancelWork(req.user.tenant_id, 'resource_id = ?', [resource.id]);
+    db.prepare('UPDATE resources SET deleted_at = CURRENT_TIMESTAMP WHERE tenant_id = ? AND id = ?').run(...key);
+    db.prepare(`UPDATE document_versions SET status = 'failed', error = '知识库已删除'
+      WHERE tenant_id = ? AND resource_id = ? AND status = 'queued'`).run(...key);
+    audit(req, 'kb.delete', { ...path, resource_id: resource.id, version: resource.version });
+    return { ok: true };
+  }));
   app.put('/api/resources/:id/members/:userId', route(setMemberAccess));
   app.post('/api/drafts/:id/review', route(reviewDraft));
   app.post('/api/resources/:id/grants', route(req => saveGrant(req)));

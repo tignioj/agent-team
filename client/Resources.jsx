@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
-  ArrowLeft, BookOpen, Bot, ChevronRight, Download, FileDown, FileText, FolderOpen,
-  History, LayoutDashboard, Pencil, Plus, Search, Share2,
+  ArrowLeft, BookOpen, Bot, ChevronDown, ChevronRight, Download, FileDown, FileText, FolderOpen,
+  History, LayoutDashboard, Pencil, Plus, Search, Share2, Trash2,
 } from 'lucide-react';
 import { api, Confirm, Empty, Form, formatTime, Modal, PageHeader } from './ui.jsx';
 import Permissions from './Permissions.jsx';
+import Knowledge from './Knowledge.jsx';
 
 const kinds = {
   kb: ['知识库', BookOpen], agent: ['Agent', Bot],
@@ -16,26 +17,37 @@ function ResourceIcon({ kind }) {
   return <span className={'resource-icon ' + kind}><Icon size={19} /></span>;
 }
 
-function Editor({ resource, context, onClose, onSave }) {
+function Editor({ resource, createKb, context, onClose, onSave }) {
+  const [kind, setKind] = useState(resource?.kind || 'kb');
+  const kb = kind === 'kb';
   const shared = !!context.shared_id;
-  const title = !resource ? '新建资源' : shared ? '提交修订' : '编辑资源';
+  const title = !resource ? (createKb ? '新建知识库' : '新建资源')
+    : kb ? (shared ? '修订知识库简介' : '编辑知识库') : shared ? '提交修订' : '编辑资源';
   async function save(values) {
     const result = await api(resource ? '/resources/' + resource.id : '/resources', {
       method: resource ? 'PUT' : 'POST',
-      body: { ...values, ...context, version: resource?.version },
+      body: { ...values, ...context, version: resource?.version, kind: resource ? undefined : kind },
     });
-    onSave(result);
+    onSave(result, kind);
   }
-  return <Modal title={title} wide onClose={onClose}>
-    <Form onSave={save} submitLabel={!resource ? '创建资源' : shared ? '提交审核' : '保存新版本'} onCancel={onClose}>
-      {!resource ? <div className="form-grid">
+  const editingName = kb && !shared && (createKb || !!resource);
+  return <Modal title={title} wide={!createKb} onClose={onClose}>
+    <Form onSave={save} submitLabel={!resource ? (kb ? '创建知识库' : '创建资源') : shared ? '提交审核' : '保存新版本'} onCancel={onClose}>
+      {editingName ? <>
+        <label className="field">知识库名称<input name="name" autoFocus maxLength="80" defaultValue={resource?.name}
+          placeholder="例如，产品使用手册" required /></label>
+        {resource && <p className="muted small-text">名称和简介随版本保存。更新共享版本后，其他空间才能看到改动。</p>}
+      </> : !resource ? <div className="form-grid">
         <label className="field">资源名称<input name="name" autoFocus maxLength="80" placeholder="输入名称" required /></label>
-        <label className="field">资源类型<select name="kind">
+        <label className="field">资源类型<select value={kind} onChange={e => setKind(e.target.value)}>
           {Object.entries(kinds).map(([kind, [name]]) => <option key={kind} value={kind}>{name}</option>)}
         </select></label>
       </div> : <p className="muted">{resource.name} · 基于 v{resource.version}{shared && '，由来源空间审核后生效'}</p>}
-      <label className="field">资源内容<textarea name="content" rows="10" maxLength="65536"
-        autoFocus={!!resource} defaultValue={resource?.content} placeholder="输入文本内容或配置说明" /></label>
+      <label className="field">{kb ? '知识库简介（可选）' : '资源内容'}
+        <textarea name="content" rows={kb ? 5 : 10} maxLength="65536"
+          autoFocus={!!resource && !editingName} defaultValue={resource?.content}
+          placeholder={kb ? '介绍资料范围和使用场景' : '输入文本内容或配置说明'} /></label>
+      {kb && <p className="muted small-text">简介对有权访问知识库的成员可见。{!resource && '创建后可上传 TXT 或 Markdown 文档。'}</p>}
     </Form>
   </Modal>;
 }
@@ -68,14 +80,19 @@ function Exports({ resource, context, notify }) {
     return () => clearTimeout(timer);
   }, [job, notify]);
   const query = new URLSearchParams({ ...context, version: resource.version });
+  const kb = resource.kind === 'kb';
   return <div className="row">
-    <a className="btn small" download href={'/api/resources/' + resource.id + '/download?' + query}><Download />下载</a>
+    <a className="btn small" download href={'/api/resources/' + resource.id + '/download?' + query}>
+      <Download />{kb ? '下载简介' : '下载'}</a>
     {job?.status === 'ready'
-      ? <a className="btn small" download href={'/api/exports/' + job.id + '/download'}><FileDown />获取导出文件</a>
+      ? <a className="btn small" download href={'/api/exports/' + job.id + '/download'}>
+        <FileDown />{kb ? '获取导出的简介' : '获取导出文件'}</a>
       : <button className="btn small" disabled={busy || job?.status === 'queued'} onClick={create}>
-        <FileDown />{job?.status === 'queued' ? '导出中…' : '后台导出'}</button>}
+        <FileDown />{job?.status === 'queued' ? '导出中…' : kb ? '导出简介' : '后台导出'}</button>}
   </div>;
 }
+
+const documentActions = { create: '新增文档', update: '修订文档', remove: '移除文档' };
 
 function Drafts({ resource, reload, notify }) {
   const [review, setReview] = useState(null);
@@ -92,7 +109,15 @@ function Drafts({ resource, reload, notify }) {
         <strong>{draft.author_name} · {draft.space_name}</strong>
         <span className="muted">基于 v{draft.base_version} · {formatTime(draft.created_at)}</span>
       </div>
-      <pre className="resource-content">{draft.content || '空内容'}</pre>
+      {resource.kind === 'kb' && <div className="draft-subject row">
+        {draft.document ? <>
+          <span className={draft.document.operation === 'remove' ? 'badge red' : 'badge green'}>
+            {documentActions[draft.document.operation]}</span>
+          <strong>{draft.document.name}</strong>
+        </> : <span className="badge">修订知识库简介</span>}
+      </div>}
+      {draft.document?.operation !== 'remove' &&
+        <pre className="resource-content draft-content">{draft.content || '空内容'}</pre>}
       {resource.can_review && <div className="toolbar">
         {draft.base_version !== resource.version && <span className="muted">基准版本已过期，请合并后重新提交。</span>}
         <button className="btn primary small" disabled={draft.base_version !== resource.version}
@@ -101,7 +126,10 @@ function Drafts({ resource, reload, notify }) {
       </div>}
     </section>)}
     {review && <Confirm title={review.decision === 'approve' ? '通过修订' : '拒绝修订'}
-      message={review.decision === 'approve' ? '通过后将生成本空间的新版本。共享版本由所有者另行发布。' : '拒绝后，此修订将结束审核。'}
+      message={review.decision === 'approve'
+        ? (review.draft.document?.operation === 'remove' ? '通过后将从新版本中移除「' + review.draft.document.name + '」。'
+          : '通过后将生成本空间的新版本。') + '共享版本由所有者另行发布。'
+        : '拒绝后，此修订将结束审核。'}
       onClose={() => setReview(null)} onConfirm={decide} />}
   </div>;
 }
@@ -112,11 +140,14 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs }) {
   const [version, setVersion] = useState('');
   const [resource, setResource] = useState(null);
   const [edit, setEdit] = useState(null);
+  const [deleting, setDeleting] = useState(null);
+  const [expanded, setExpanded] = useState(false);
   const [error, setError] = useState('');
   const query = new URLSearchParams(context);
   if (version) query.set('version', version);
   const path = '/resources/' + selection.id + '?' + query;
   const reload = () => setRevision(value => value + 1);
+  const kb = resource?.kind === 'kb';
 
   useEffect(() => {
     let active = true;
@@ -125,48 +156,77 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs }) {
       setResource(result);
       setError('');
       if (!result.can_write) setEdit(null);
+      if (!result.can_manage) setDeleting(null);
     }).catch(err => {
       if (!active) return;
       setResource(null);
       setEdit(null);
+      setDeleting(null);
       setError(err.message);
     });
     return () => { active = false; };
   }, [data, path, revision]);
 
-  const tabs = { content: '资源内容' };
+  function changeVersion(next) {
+    if (next === version) return;
+    setExpanded(false);
+    setResource(null);
+    setVersion(next);
+  }
+
+  const tabs = { content: kb ? '知识库' : '资源内容' };
   if (resource?.can_review || resource?.drafts.length) tabs.drafts = '待审核修订';
   if (resource?.can_manage) tabs.permissions = '授权管理';
   const current = Object.hasOwn(tabs, tab) ? tab : 'content';
   return <>
     <button className="text-btn back" onClick={back}><ArrowLeft size={16} />返回资源库</button>
     {error && <p className="error">{error}</p>}
+    {!resource && !error && <p className="muted" role="status">正在加载资源…</p>}
     {resource && <>
       <PageHeader title={<span className="row"><ResourceIcon kind={resource.kind} />{resource.name}</span>}
         description={[resource.space_name, kinds[resource.kind][0], 'v' + resource.version].join(' · ')}>
-        {resource.can_write && <button className="btn primary" onClick={() => setEdit(resource)}>
-          <Pencil />{context.shared_id ? '提交修订' : '编辑资源'}</button>}
+        {resource.can_write && <button className={kb ? 'btn' : 'btn primary'} onClick={() => setEdit(resource)}>
+          <Pencil />{kb ? (context.shared_id ? '修订简介' : '编辑知识库') : context.shared_id ? '提交修订' : '编辑资源'}</button>}
+        {kb && resource.can_manage && !version && <button className="icon-btn red-text" title="删除知识库"
+          aria-label="删除知识库" onClick={() => setDeleting(resource)}><Trash2 size={17} /></button>}
       </PageHeader>
       <div className="tabs">{Object.entries(tabs).map(([key, label]) =>
         <button key={key} className={current === key ? 'active' : ''} onClick={() => {
           setTab(key);
-          if (key !== 'content') setVersion('');
+          if (key !== 'content') changeVersion('');
         }}>{label}{key === 'drafts' && ' (' + resource.drafts.length + ')'}</button>)}</div>
-      {current === 'content' && <div className="panel">
-        <div className="toolbar between">
+      {current === 'content' && <div className={kb ? 'stack' : 'panel'}>
+        <div className={kb ? 'toolbar kb-overview' : 'toolbar between'}>
           <label className="row"><History size={16} />
-            <select aria-label="查看资源版本" value={version} onChange={e => setVersion(e.target.value)}>
+            <select aria-label={kb ? '查看知识库版本' : '查看资源版本'} value={version} onChange={e => changeVersion(e.target.value)}>
               {resource.versions.map((v, index) => <option key={v.version} value={index === 0 ? '' : v.version}>
-                v{v.version} · {v.author_name} · {formatTime(v.created_at)}
+                v{v.version}{kb && !context.shared_id && index === 0 ? '（最新）' : ''} · {v.author_name} · {formatTime(v.created_at)}
               </option>)}
             </select>
           </label>
-          {resource.can_download && !version && <Exports key={resource.version} resource={resource} context={context} notify={notify} />}
+          {kb && version && <span className="badge">历史版本 · 只读</span>}
+          {kb && !!resource.content && <button className="row kb-summary" aria-expanded={expanded}
+            aria-label={expanded ? '收起知识库简介' : '展开知识库简介'} onClick={() => setExpanded(!expanded)}>
+            <span>简介</span><ChevronDown size={14} />
+            {!expanded && <span className="muted">{resource.content.slice(0, 140)}</span>}
+          </button>}
+          {resource.can_download && !version && (!kb || !!resource.content) &&
+            <Exports key={resource.version} resource={resource} context={context} notify={notify} />}
         </div>
-        <pre className="resource-content">{resource.content || '空内容'}</pre>
+        {kb ? <>
+          {expanded && !!resource.content && <pre className="resource-content kb-description">{resource.content}</pre>}
+          <Knowledge {...{ resource, context, reload, notify }} />
+        </> : <pre className="resource-content">{resource.content || '空内容'}</pre>}
       </div>}
       {current === 'permissions' && <Permissions {...{ resource, data, hubs, reload, notify, openHubs }} />}
       {current === 'drafts' && <Drafts {...{ resource, reload, notify }} />}
+      {deleting && <Confirm title="删除知识库" confirmLabel="删除知识库"
+        message={'确认删除「' + deleting.name + '」？所有版本和文档都将无法访问，相关共享授权也会撤回。'}
+        onClose={() => setDeleting(null)} onConfirm={async () => {
+          await api('/resources/' + deleting.id, { method: 'DELETE', body: { ...context, version: deleting.version } });
+          notify('知识库已删除');
+          back();
+        }} />}
       {edit && <Editor resource={edit} context={context} onClose={() => setEdit(null)} onSave={() => {
         setEdit(null);
         setTab(context.shared_id ? 'drafts' : 'content');
@@ -210,10 +270,12 @@ export default function Resources({ data, space, sharedId, setSharedId, openHubs
   if (selection) return <Detail {...{ selection, context, data, hubs, notify, openHubs }}
     back={() => { setRows(null); setSelection(null); }} />;
   const filtered = rows?.filter(item => !kind || item.kind === kind);
-  const createButton = <button className="btn primary" onClick={() => setCreating(true)}><Plus />新建资源</button>;
   return <>
     <PageHeader title="资源库" description={sharedId ? '查看当前空间有权访问的共享版本。' : '管理本空间的知识库、Agent 和产物。'}>
-      {canCreate && createButton}
+      {canCreate && <>
+        <button className="btn" onClick={() => setCreating('resource')}><Plus />新建资源</button>
+        <button className="btn primary" onClick={() => setCreating('kb')}><BookOpen />新建知识库</button>
+      </>}
     </PageHeader>
     <div className="tabs">
       <button className={!sharedId ? 'active' : ''} onClick={() => setSharedId('')}>本空间</button>
@@ -254,10 +316,10 @@ export default function Resources({ data, space, sharedId, setSharedId, openHubs
         : <Empty icon={search || kind ? Search : FolderOpen} title={search || kind ? '未找到匹配资源' : sharedId ? '暂无可访问的共享资源' : '暂无资源'}
           description={search || kind ? '试试其他关键词或资源类型。' : canCreate ? '新建第一项资源，再为团队成员设置权限。' : '获得资源授权后即可在此查看。'} />)}
     </div>
-    {creating && canCreate && <Editor context={context} onClose={() => setCreating(false)} onSave={result => {
+    {creating && canCreate && <Editor createKb={creating === 'kb'} context={context} onClose={() => setCreating(false)} onSave={(result, type) => {
       setCreating(false);
       setSelection({ id: result.id, tab: 'content' });
-      notify('已创建资源');
+      notify(type === 'kb' ? '已创建知识库' : '已创建资源');
     }} />}
   </>;
 }
