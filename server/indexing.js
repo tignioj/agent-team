@@ -1,25 +1,9 @@
 import { db, audit } from './core.js';
 import { visibleResources } from './resource-access.js';
-import { maxQueryLength } from './retrieval.ts';
+import { split } from './chunks.ts';
 import { isSqliteBusy, startQueue } from './job-queue.js';
 
-export { maxQueryLength };
-export const chunkSize = 800;
-
-// Offsets use UTF-16 units to match String.slice and browser selections. Give
-// each chunk a look-ahead so literal matches that straddle a boundary survive.
-export function split(content) {
-  const chunks = [];
-  for (let offset = 0; offset < content.length;) {
-    let end = Math.min(offset + chunkSize, content.length);
-    if (end < content.length && /[\uDC00-\uDFFF]/.test(content[end])) end++;
-    let tail = Math.min(end + maxQueryLength, content.length);
-    if (tail < content.length && /[\uDC00-\uDFFF]/.test(content[tail])) tail++;
-    chunks.push({ offset, body: content.slice(offset, tail) });
-    offset = end;
-  }
-  return chunks;
-}
+export { split, chunkSize, maxQueryLength } from './chunks.ts';
 
 function mayIndex(job) {
   const actor = { id: job.index_user_id, tenant_id: job.tenant_id };

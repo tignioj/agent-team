@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { interruptRuns } from '../server/recovery.js';
 import { snapshotFormat } from './snapshot-format.js';
+import { verifyContents } from './snapshot-content.js';
 
 process.umask(0o077);
 
@@ -40,6 +41,7 @@ function verify(file) {
     if (rows.length !== 1 || rows[0].integrity_check !== 'ok') throw new Error('SQLite 完整性校验未通过');
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('外键校验未通过');
     if (format.indexed) db.exec("INSERT INTO document_search(document_search,rank) VALUES('integrity-check',1)");
+    verifyContents(db, format);
     return format;
   } finally { db.close(); }
 }
@@ -118,7 +120,8 @@ async function main([operation, ...args]) {
       await link(temp, target);
     }
     console.log({ backup: '备份成功', verify: '校验通过', restore: '已恢复至新文件，启用前请复核账号、授权与外部配置' }[operation]);
-    const checks = format.indexed || operation === 'restore' ? 'SQLite、外键与全文索引' : 'SQLite 与外键（原版无全文索引）';
+    const checks = format.indexed || operation === 'restore'
+      ? 'SQLite、外键、版本正文、索引分段与全文索引' : 'SQLite、外键与版本正文（原版无全文索引）';
     console.log(checks + '校验通过' + (target ? ' · ' + target : ''));
   } finally { await rm(dir, { recursive: true, force: true }); }
 }

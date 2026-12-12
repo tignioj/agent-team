@@ -41,7 +41,7 @@ flowchart TD
 | 试点对比 | [群内取样](../server/task-comparison.js)逐单核对群管理权、当前和历史依据、运行资源与事件完整性。[分组与统计](../shared/task-comparison.ts)按首次编排归类，已退回、重试和取消的任务保留在原组。只向前端返回标签和汇总，单价由浏览器临时计算 |
 | 技能与工具 | [技能模板](../shared/skills.ts)只做单次参数替换。[工具定义](../server/tool-config.js)、[申请与审批](../server/tools.js)、[调用适配器](../server/tool-client.js)分离。外部操作有独立请求 ID 和结果核对流程 |
 | 文件与产物 | [沙箱文件](../server/agent-files.js)使用一次性环境与限时输出。[产物](../server/artifacts.js)保存全部依赖和引用次序，[表格导出](../server/spreadsheets.js)重新验证当前下载权限 |
-| 可运维性 | [服务指标](../server/operations.js)、[中断恢复](../server/recovery.js)、[备份脚本](../scripts/database.js)、[持续集成](../.github/workflows/ci.yml)支撑[运维演练](operations.md) |
+| 可运维性 | [服务指标](../server/operations.js)、[后台队列](../server/job-queue.js)、[中断恢复](../server/recovery.js)、[备份脚本](../scripts/database.js)和[内容核验](../scripts/snapshot-content.js)支撑[并发与恢复演练](operations.md)。[持续集成](../.github/workflows/ci.yml)用小样本检查演练流程 |
 
 ## 后续开发应保留的约束
 

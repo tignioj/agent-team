@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { instance } from './instance.js';
 import { setup } from './helpers.js';
+import { workspace } from './workspace.js';
 import { legacyDatabase } from './fixtures/legacy-database.js';
 
 const { processNextIndex } = await import('../server/indexing.js');
@@ -199,4 +200,52 @@ test('缺表、缺列、损坏的旧全文索引不能降级为无索引快照�
     await assert.rejects(stat(path), { code: 'ENOENT' });
     assert.deepEqual(await readFile(source), before);
   }
+});
+
+test('SQLite 与全文索引自身一致时仍能识别原文、分段和资源版本损坏', async t => {
+  const { path } = await instance(t);
+  for (const [i, [damage, expected]] of [
+    ["UPDATE resource_versions SET content='损坏正文'", /资源版本正文/],
+    ['UPDATE resources SET version=9', /当前版本缺失/],
+    ['UPDATE document_versions SET size=size+1', /大小或摘要/],
+    ['UPDATE document_versions SET chunk_count=0', /分段数量/],
+    ['DELETE FROM document_chunks', /分段缺失/],
+    ['UPDATE document_chunks SET offset=3', /分段与修订原文/],
+    [`DELETE FROM document_chunks;
+      INSERT INTO document_chunks(version_id,ordinal,offset,body) VALUES(1,1,0,'错位内容')`, /分段与修订原文/],
+  ].entries()) {
+    const source = path + '.logical-' + i;
+    const db = new DatabaseSync(source);
+    try {
+      legacyDatabase(db, true);
+      db.exec(damage);
+      assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+      assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+      db.exec("INSERT INTO document_search(document_search,rank) VALUES('integrity-check',1)");
+    } finally { db.close(); }
+    const before = await readFile(source);
+    for (const args of [['verify', source], ['backup', path], ['restore', source, path]]) {
+      await assert.rejects(cli(source, ...args), error => {
+        assert.match(error.stderr, expected);
+        assert.doesNotMatch(error.stderr, /损坏正文|错位内容|三年保修|原有资料/);
+        return true;
+      });
+    }
+    await assert.rejects(stat(path), { code: 'ENOENT' });
+    assert.deepEqual(await readFile(source), before);
+  }
+});
+
+test('校验兼容跨分段的补充字符、历史修订、排队和正常失败中的索引', async t => {
+  const { owner, request, local, docs, db } = await workspace(t, 'snapshot-chunks');
+  const { path } = await instance(t);
+  const extra = await request(owner, 'POST', docs, { ...local, version: 2,
+    name: '边界.md', content: '文'.repeat(799) + '😀' + '例'.repeat(79) + '😀结束' });
+  while (processNextIndex()) {}
+  await request(owner, 'PUT', docs + '/' + extra.id, { ...local, version: 3, name: '边界.md', content: '已修订' });
+  await request(owner, 'POST', docs, { ...local, version: 4, name: '待索引.md', content: '正在排队' });
+  db.prepare("UPDATE document_versions SET status='failed' WHERE document_id=? AND revision=2").run(extra.id);
+  await backup(db, path);
+  await cli(path, 'verify', path);
+  await cli(path, 'restore', path, path + '.restored');
 });
