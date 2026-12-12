@@ -4,8 +4,10 @@ import { search } from './knowledge.js';
 import { getDocument } from './document-access.js';
 import registerActivity, { bookRequest, requestModel } from './agent-activity.js';
 import registerAgentConfig, { agentConfig, executionScope, resolveSource, usage } from './agent-config.js';
+import { executeScript, releaseSandbox, reserveSandbox } from './sandbox.js';
 
-function authorize(req) {
+function authorize(req, check) {
+  check?.();
   const { user, body } = req;
   const path = context(body);
   const resource = requireResource(user, path, req.params.id);
@@ -15,11 +17,23 @@ function authorize(req) {
   if (!config) fail(409, '请先配置 Agent 能力');
   const scope = executionScope(user, path, resource, config);
   const output = body.output ?? 'preview';
+  if (body.use_sandbox === true) {
+    if (!scope.sandbox) fail(403, '此 Agent 未获本空间沙箱执行权限');
+    if (body.sandbox_version !== undefined) checkVersion(scope.sandbox, body.sandbox_version);
+    if (output !== 'preview' || body.q) fail(400, '沙箱任务仅临时执行，不能检索或保存产物');
+  } else {
+    if (body.use_sandbox !== undefined && body.use_sandbox !== false) fail(400, '请选择有效的执行方式');
+    if (body.session_id !== undefined) fail(400, '仅沙箱任务可指定会话');
+    if (!scope.sources.length) fail(400, '请选择沙箱执行');
+    scope.sandbox = null;
+  }
   if (output !== 'preview') {
     if (!scope.outputs.includes(output)) fail(403, 'Agent 或空间未授权生成该类产物');
     if (activeMember(user, path).role === 'viewer') fail(403, '需要输出空间的资源创建权限');
   }
-  if (config.engine === 'model' && body.confirm_model !== true) fail(400, '请确认将检索内容发送至已配置的模型');
+  if (config.engine === 'model' && body.confirm_model !== true) {
+    fail(400, scope.sandbox ? '请确认使用模型生成并执行脚本' : '请确认将检索内容发送至已配置的模型');
+  }
   return { path, resource, config, output, ...scope };
 }
 
@@ -69,26 +83,30 @@ function gather(user, sources, terms, limit) {
   return matches;
 }
 
-function prepare(req) {
+function prepare(req, { check, sessionId }) {
   const { user, body } = req;
-  const allowed = ['space_id', 'shared_id', 'version', 'q', 'task', 'output', 'name', 'confirm_model'];
+  const allowed = ['space_id', 'shared_id', 'version', 'q', 'task', 'output', 'name', 'confirm_model',
+    'use_sandbox', 'session_id', 'sandbox_version'];
   if (Object.keys(body).some(key => !allowed.includes(key))) fail(400, '不支持在运行时修改权限、数据源或工具');
-  const auth = authorize(req);
-  const { path, resource, config, output, limit, sources } = auth;
+  const auth = authorize(req, check);
+  const { path, resource, config, output, limit, sources, sandbox } = auth;
   const name = output === 'preview' ? null : requiredText(body.name, '产物名称');
-  const task = body.task ? requiredText(body.task, '任务说明', 1000) : '';
+  const task = sandbox && config.engine === 'local' ? requiredText(body.task, 'Python 脚本', 8000)
+    : body.task || sandbox ? requiredText(body.task, '任务说明', 1000) : '';
   const auto = config.engine === 'model' && task && (body.q == null || body.q === '');
-  const q = auto ? null : requiredText(body.q, '检索关键词');
+  const q = sandbox || auto ? null : requiredText(body.q, '检索关键词');
   reserveBudget(user, auth);
-  const matches = auto ? [] : gather(user, sources, [q], limit);
+  const matches = q === null ? [] : gather(user, sources, [q], limit);
   const key = id();
   db.prepare(`INSERT INTO agent_runs(id, tenant_id, space_id, source_id, shared_id, user_id,
-    agent_id, agent_version, engine, hits, status) VALUES (?,?,?,?,?,?,?,?,?,?,'running')`)
+    agent_id, agent_version, engine, hits, use_sandbox, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,'running')`)
     .run(key, user.tenant_id, path.space_id, resource.space_id, path.shared_id, user.id,
-      resource.id, resource.version, config.engine, matches.length);
+      resource.id, resource.version, config.engine, matches.length, Number(!!sandbox));
   const event = { ...path, resource_id: resource.id, version: resource.version, target_id: key };
-  audit(req, 'agent.start', { ...event, detail: config.engine + ' · ' + output });
-  return { ...auth, user, matches, name, q, task, key, event };
+  audit(req, 'agent.start', { ...event, detail: config.engine + ' · ' + (sandbox ? '沙箱' : output) });
+  const run = { ...auth, user, matches, name, q, task, key, event, check };
+  if (sandbox) run.lease = reserveSandbox(req, run, sessionId);
+  return run;
 }
 
 function localReport(run) {
@@ -103,8 +121,8 @@ function localReport(run) {
   return format === 'table' ? ['| 来源 | 摘录 |', '| --- | --- |', ...lines].join('\n') : lines.join('\n\n');
 }
 
-// This is the only outbound capability. Its destination and credentials come from
-// server configuration. No generated command, URL, script or tool call is executed.
+// Only the explicit sandbox mode can turn a model response into code.
+// The model cannot select a provider, a session or any network destination.
 async function callModel(req, run, step, messages, maxTokens) {
   const url = URL.parse(process.env.AGENT_MODEL_URL ?? '');
   const model = process.env.AGENT_MODEL_NAME;
@@ -153,6 +171,26 @@ function modelReport(req, run) {
   return callModel(req, run, 'generate', messages, 2048);
 }
 
+async function sandboxAnswer(req, run) {
+  let script = run.task;
+  if (run.config.engine === 'model') {
+    const reply = await callModel(req, run, 'generate', [
+      { role: 'system', content: [run.config.instructions, run.skill?.instructions,
+        '根据任务生成 Python 3 脚本，使用标准库和当前临时目录，通过 print 输出结果。只返回 {"python":"脚本内容"} JSON 对象。']
+        .filter(Boolean).join('\n') },
+      { role: 'user', content: run.task },
+    ], 2048);
+    try {
+      script = requiredText(JSON.parse(reply).python, 'Python 脚本', 8000);
+    } catch {
+      fail(424, '模型未返回有效的 Python 脚本');
+    }
+  }
+  const verify = () => withSession(req, () => recheck(req, run));
+  verify();
+  return executeScript(run, script, verify);
+}
+
 function writeOutput(run, content) {
   const { user, path, output, name, matches } = run;
   const key = id();
@@ -177,7 +215,8 @@ function writeOutput(run, content) {
 function recheck(req, run) {
   if (!db.prepare(`SELECT 1 FROM agent_runs WHERE id=? AND status='running'
     AND created_at>datetime('now','-2 minutes')`).get(run.key)) fail(409, '任务已结束');
-  const current = authorize(req);
+  const current = authorize(req, run.check);
+  if (current.sandbox?.version !== run.sandbox?.version) fail(403, '运行期间沙箱配置已变更');
   if (current.resource.grant_id !== run.resource.grant_id || current.limit < run.matches.length ||
       current.sources.some((s, i) => s.grant !== run.sources[i].grant)) fail(403, '运行期间授权已变更');
   return current;
@@ -193,17 +232,22 @@ function complete(req, run, answer) {
       name: hit.name, revision: hit.revision, offset: hit.offset, length, can_read: permissions.get(source.id), snippet: hit.snippet };
   });
   const artifact = run.output !== 'preview' && references.length ? writeOutput(run, answer) : null;
-  const result = db.prepare(`UPDATE agent_runs SET status='completed', finished_at=CURRENT_TIMESTAMP, output_id=?
-    WHERE id=? AND status='running'`).run(artifact?.id ?? null, run.key);
+  const result = db.prepare(`UPDATE agent_runs SET status=?, finished_at=CURRENT_TIMESTAMP, output_id=?
+    WHERE id=? AND status='running'`).run(run.exitCode ? 'failed' : 'completed', artifact?.id ?? null, run.key);
   if (!result.changes) fail(409, '任务已失效');
-  audit(req, 'agent.complete', { ...run.event, detail: references.length + ' 条引用' });
-  return { id: run.key, answer, references, artifact, terms: run.terms };
+  audit(req, run.exitCode ? 'agent.failed' : 'agent.complete', { ...run.event,
+    detail: run.sandbox ? 'Python · 退出码 ' + run.exitCode : references.length + ' 条引用' });
+  return { id: run.key, answer, references, artifact, terms: run.terms,
+    session_id: run.lease?.conversation, exit_code: run.exitCode };
 }
 
-async function execute(req, res) {
-  const run = withSession(req, prepare);
+export async function runAgent(req, options = {}) {
+  const run = withSession(req, () => prepare(req, options));
   try {
-    if (run.q === null) {
+    let answer = '未找到可用资料，请调整关键词或检查索引状态。';
+    if (run.sandbox) {
+      answer = await sandboxAnswer(req, run);
+    } else if (run.q === null) {
       run.terms = await planTerms(req, run);
       run.matches = withSession(req, () => {
         const current = recheck(req, run);
@@ -212,11 +256,15 @@ async function execute(req, res) {
         return matches;
       });
     }
-    let answer = '未找到可用资料，请调整关键词或检查索引状态。';
     if (run.matches.length) answer = run.config.engine === 'model' ? await modelReport(req, run) : localReport(run);
-    const result = withSession(req, () => complete(req, run, answer));
-    res.json(result);
+    return withSession(req, () => {
+      const result = complete(req, run, answer);
+      options.finish?.(result);
+      releaseSandbox(run, true);
+      return result;
+    });
   } catch (error) {
+    releaseSandbox(run, false);
     const result = db.prepare(`UPDATE agent_runs SET status='failed', finished_at=CURRENT_TIMESTAMP
       WHERE id=? AND status='running'`).run(run.key);
     if (result.changes) audit({ user: run.user }, 'agent.failed', { ...run.event, result: 'denied' });
@@ -227,12 +275,12 @@ async function execute(req, res) {
 export default function registerAgents(app) {
   registerAgentConfig(app);
   registerActivity(app);
-  app.post('/api/resources/:id/runs', execute);
+  app.post('/api/resources/:id/runs', async (req, res) => res.json(await runAgent(req)));
   app.get('/api/resources/:id/runs', route(req => {
     const path = context(req.query);
     const resource = requireResource(req.user, path, req.params.id);
     if (!resource.can_run) fail(403, '没有运行该 Agent 的权限');
-    return db.prepare(`SELECT id, agent_version, engine, hits,
+    return db.prepare(`SELECT id, agent_version, engine, use_sandbox, hits,
       (SELECT count(*) FROM agent_model_calls WHERE run_id=agent_runs.id) AS model_calls,
       (SELECT sum(total_tokens) FROM agent_model_calls WHERE run_id=agent_runs.id) AS tokens,
       CASE WHEN stopped_by IS NOT NULL THEN 'stopped' WHEN status='running' AND created_at<=datetime('now','-2 minutes') THEN 'failed' ELSE status END AS status,

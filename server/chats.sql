@@ -1,0 +1,72 @@
+CREATE TABLE IF NOT EXISTS chats (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  space_id TEXT NOT NULL,
+  creator_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  UNIQUE (tenant_id, space_id, id),
+  FOREIGN KEY (tenant_id, space_id) REFERENCES spaces(tenant_id, id),
+  FOREIGN KEY (tenant_id, creator_id) REFERENCES users(tenant_id, id)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS chat_members (
+  tenant_id TEXT NOT NULL,
+  space_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  PRIMARY KEY (chat_id, user_id),
+  FOREIGN KEY (tenant_id, space_id, chat_id) REFERENCES chats(tenant_id, space_id, id),
+  FOREIGN KEY (tenant_id, space_id, user_id) REFERENCES members(tenant_id, space_id, user_id) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX IF NOT EXISTS chats_by_member ON chat_members(tenant_id, space_id, user_id);
+
+-- A departure invalidates in-flight runs and stale edits even after re-joining.
+CREATE TRIGGER IF NOT EXISTS chat_member_departure BEFORE DELETE ON members
+BEGIN
+  UPDATE chats SET version=version+1 WHERE id IN (
+    SELECT chat_id FROM chat_members WHERE space_id=OLD.space_id AND user_id=OLD.user_id
+  );
+END;
+
+CREATE TABLE IF NOT EXISTS chat_agents (
+  tenant_id TEXT NOT NULL,
+  space_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  PRIMARY KEY (chat_id, agent_id),
+  FOREIGN KEY (tenant_id, space_id, chat_id) REFERENCES chats(tenant_id, space_id, id),
+  FOREIGN KEY (tenant_id, space_id, agent_id) REFERENCES resources(tenant_id, space_id, id)
+) STRICT;
+
+-- Only the space owner can lift a restriction. Removing and re-adding a
+-- participant or an Agent must not silently restore that user's access.
+CREATE TABLE IF NOT EXISTS chat_denials (
+  tenant_id TEXT NOT NULL,
+  space_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  PRIMARY KEY (chat_id, agent_id, user_id),
+  FOREIGN KEY (tenant_id, space_id, chat_id) REFERENCES chats(tenant_id, space_id, id),
+  FOREIGN KEY (tenant_id, space_id, agent_id) REFERENCES resources(tenant_id, space_id, id),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES users(tenant_id, id)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id INTEGER PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  space_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  content TEXT NOT NULL,
+  run_id TEXT REFERENCES agent_runs(id),
+  use_sandbox INTEGER NOT NULL DEFAULT 0 CHECK (use_sandbox IN (0,1)),
+  reply INTEGER NOT NULL DEFAULT 0 CHECK (reply IN (0,1) AND (reply=0 OR run_id IS NOT NULL)),
+  inputs TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(inputs)),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  FOREIGN KEY (tenant_id, space_id, chat_id) REFERENCES chats(tenant_id, space_id, id),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES users(tenant_id, id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS messages_by_chat ON chat_messages(chat_id, id);

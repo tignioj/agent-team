@@ -4,6 +4,8 @@ import registerAccounts from './accounts.js';
 import registerSpaces from './spaces.js';
 import registerResources from './resources.js';
 import registerAgents from './agents.js';
+import registerChats from './chats.js';
+import registerSandbox from './sandbox.js';
 import registerApps from './apps.js';
 import registerConnectors from './connectors.js';
 import registerKnowledge from './knowledge.js';
@@ -97,6 +99,8 @@ export function createApp() {
   registerResources(app);
   registerKnowledge(app);
   registerAgents(app);
+  registerChats(app);
+  registerSandbox(app);
   registerApps(app);
   registerConnectors(app);
   app.get('/api/audit', route(auditHistory));

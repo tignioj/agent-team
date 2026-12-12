@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { createApp } from './app.js';
 import { startSourceSync } from './connectors.js';
 import { processNextJob } from './resources.js';
+import { startSandboxCleanup } from './sandbox.js';
 
 const app = createApp();
 startSourceSync();
@@ -27,7 +28,10 @@ if (process.argv.includes('--dev')) {
   }));
 }
 
-app.listen(port, host, () => console.log('同域已启动 http://' + host + ':' + port));
+app.listen(port, host, () => {
+  startSandboxCleanup();
+  console.log('同域已启动 http://' + host + ':' + port);
+});
 // A worker owns a separate connection to the same SQLite file. An in-memory
 // database is process-local, so keep its development queue on this connection.
 if (process.env.DB_PATH === ':memory:') {

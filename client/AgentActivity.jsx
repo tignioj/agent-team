@@ -124,8 +124,9 @@ export default function AgentActivity({ path, policy, usage, owner, notify }) {
                 <span className="badge">{directions[run.side]}</span>
                 {owner && run.own && <span className="badge green">我发起的</span>}
               </div>
-              <p className="small-text muted">#{run.id.slice(0, 8)} · {formatTime(run.created_at)} · {run.engine === 'local'
-                ? '本地摘录' : '模型生成 · 已调用 ' + run.model_calls + ' 次'}</p>
+              <p className="small-text muted">#{run.id.slice(0, 8)} · {formatTime(run.created_at)} · {run.use_sandbox
+                ? '沙箱执行' : run.engine === 'local' ? '本地摘录' : '模型生成'}
+                {run.engine === 'model' && ' · 已调用 ' + run.model_calls + ' 次'}</p>
             </div>
             <button type="button" className="btn small red-text" onClick={() => setTarget(run.id)}>
               <Square />停止

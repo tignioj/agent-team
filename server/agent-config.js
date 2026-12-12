@@ -1,5 +1,6 @@
 import { audit, checkVersion, db, fail, id, requiredText, route } from './core.js';
 import { activeMember, ownedResource, requireResource, visibleResources } from './resource-access.js';
+import { connectedSandbox } from './sandbox.js';
 
 const defaults = {
   version: 0, enabled: true, allow_model: false, allow_file: true, allow_app: true,
@@ -52,13 +53,13 @@ function setPolicy(req) {
   return result;
 }
 
-const limitFlags = ['enabled', 'lock_config', 'allow_read', 'allow_model', 'allow_file', 'allow_app'];
+const limitFlags = ['enabled', 'lock_config', 'allow_read', 'allow_model', 'allow_file', 'allow_app', 'allow_script'];
 
 export function agentLimits(tenant, resourceId) {
-  const row = db.prepare(`SELECT version, enabled, lock_config, allow_read, allow_model, allow_file, allow_app, daily
+  const row = db.prepare(`SELECT version, enabled, lock_config, allow_read, allow_model, allow_file, allow_app, allow_script, daily
     FROM agent_limits WHERE tenant_id=? AND resource_id=?`).get(tenant, resourceId);
   if (!row) return { version: 0, enabled: true, lock_config: false, allow_read: true,
-    allow_model: true, allow_file: true, allow_app: true, daily: 10000 };
+    allow_model: true, allow_file: true, allow_app: true, allow_script: true, daily: 10000 };
   for (const key of limitFlags) row[key] = !!row[key];
   return row;
 }
@@ -73,11 +74,11 @@ function setLimits(req) {
   const next = { ...current, ...req.body };
   for (const key of limitFlags) if (typeof next[key] !== 'boolean') fail(400, '权限开关无效');
   db.prepare(`INSERT INTO agent_limits
-    (tenant_id,resource_id,version,enabled,lock_config,allow_read,allow_model,allow_file,allow_app,daily)
-    VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT (resource_id) DO UPDATE SET
+    (tenant_id,resource_id,version,enabled,lock_config,allow_read,allow_model,allow_file,allow_app,allow_script,daily)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (resource_id) DO UPDATE SET
     version=excluded.version, enabled=excluded.enabled, lock_config=excluded.lock_config,
     allow_read=excluded.allow_read, allow_model=excluded.allow_model, allow_file=excluded.allow_file,
-    allow_app=excluded.allow_app, daily=excluded.daily`)
+    allow_app=excluded.allow_app, allow_script=excluded.allow_script, daily=excluded.daily`)
     .run(tenant, resource.id, current.version + 1, ...limitFlags.map(k => Number(next[k])), integer(next.daily, ceilings.daily));
   audit(req, 'agent.limits', { space_id: resource.space_id, resource_id: resource.id, version: resource.version,
     detail: [...limitFlags, 'daily'].filter(k => next[k] !== current[k]).map(k => k + '=' + next[k]).join(' · ') });
@@ -171,7 +172,7 @@ export function resolveSource(user, path, ref) {
   return { ...ref, path: source, space: kb.space_id, grant: kb.grant_id, can_read: kb.can_read };
 }
 
-function validateConfig(user, path, input) {
+function validateConfig(user, path, input, resourceId) {
   checkKeys(input, ['engine', 'instructions', 'sources', 'skill', 'outputs', 'max_results']);
   const { engine = 'local', instructions = '', outputs = [], sources } = input;
   if (!['local', 'model'].includes(engine)) fail(400, '执行引擎无效');
@@ -179,7 +180,12 @@ function validateConfig(user, path, input) {
   if (!Array.isArray(outputs) || outputs.length > 2 || outputs.some(kind => !['file', 'app'].includes(kind))) {
     fail(400, '不支持该产物类型');
   }
-  if (!Array.isArray(sources) || !sources.length || sources.length > 5) fail(400, '请选择 1 到 5 个知识库');
+  if (!Array.isArray(sources) || sources.length > 5) fail(400, '知识库配置无效，最多绑定 5 个');
+  if (!sources.length) {
+    if (!connectedSandbox(user.tenant_id, path.space_id)) fail(400, '请至少绑定一个知识库，或先接入沙箱');
+    if (!agentLimits(user.tenant_id, resourceId).allow_script) fail(403, '此 Agent 已禁止执行脚本，请绑定知识库');
+    if (outputs.length) fail(400, '只执行脚本的 Agent 无法保存产物');
+  }
   const refs = sources.map(item => {
     checkKeys(item, ['id', 'shared_id', 'version', 'mode']);
     const ref = { id: requiredText(item.id, '知识库'), version: integer(item.version, Number.MAX_SAFE_INTEGER),
@@ -200,7 +206,7 @@ function validateConfig(user, path, input) {
 }
 
 export function saveAgentVersion(user, path, resourceId, version, input) {
-  const config = input === undefined ? agentConfig(user, resourceId, version - 1) : validateConfig(user, path, input);
+  const config = input === undefined ? agentConfig(user, resourceId, version - 1) : validateConfig(user, path, input, resourceId);
   if (config) db.prepare('INSERT INTO agent_versions(tenant_id, resource_id, version, config) VALUES (?,?,?,?)')
     .run(user.tenant_id, resourceId, version, JSON.stringify(config));
 }
@@ -229,7 +235,9 @@ export function executionScope(user, path, resource, config) {
   }
   const outputs = config.outputs.filter(kind => caps.every(p => p['allow_' + kind]));
   const limit = Math.min(config.max_results, ...policies.map(p => p.max_results));
-  return { limits, spaces, policies, skill, sources, outputs, limit };
+  const sandbox = !path.shared_id && limits.allow_script && connectedSandbox(user.tenant_id, path.space_id);
+  if (!sources.length && !sandbox) fail(403, '此 Agent 需要本空间接入沙箱并允许执行脚本');
+  return { limits, spaces, policies, skill, sources, outputs, limit, sandbox };
 }
 
 export function agentDetails(user, path, resource, version) {
@@ -243,6 +251,7 @@ export function agentDetails(user, path, resource, version) {
       const scope = executionScope(user, path, resource, config);
       options.max_results = scope.limit;
       options.outputs = scope.outputs;
+      if (scope.sandbox) options.sandbox = scope.sandbox;
       options.sources = scope.sources.map(s => ({
         name: db.prepare('SELECT name FROM resource_versions WHERE tenant_id=? AND resource_id=? AND version=?')
           .get(user.tenant_id, s.id, s.version).name,
@@ -270,7 +279,7 @@ function choices(req) {
         id, name, version, can_read, space_name, shared_id: hub.id, hub: hub.name,
       })));
   return { sources, skills: listSkills(req).filter(skill => skill.enabled), policy: policy(user.tenant_id, spaceId),
-    model: modelAvailable(user.tenant_id) };
+    model: modelAvailable(user.tenant_id), sandbox: connectedSandbox(user.tenant_id, spaceId) };
 }
 
 export default function registerAgentConfig(app) {

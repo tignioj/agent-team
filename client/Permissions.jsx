@@ -110,6 +110,7 @@ const agentLimits = {
   enabled: '允许运行', lock_config: '仅所有者可改能力配置',
   allow_read: '允许读取原文上下文', allow_model: '允许调用模型',
   allow_file: '允许生成静态报告', allow_app: '允许生成动态应用',
+  allow_script: '允许在本空间沙箱执行脚本',
 };
 
 function LimitForm({ resource, onClose, saved }) {

@@ -1,9 +1,29 @@
 import { audit, db, fail, route, withSession } from './core.js';
 import { activeMember, visibleResources } from './resource-access.js';
 
-// Only live network requests need an abort signal. The database is the source
+// Only live external operations need an abort signal. The database is the source
 // of truth for whether another step or a final write is still allowed.
 const inflight = new Map();
+
+export function abortRun(runId) {
+  inflight.get(runId)?.abort();
+}
+
+export async function withRunSignal(runId, timeout, work) {
+  const controller = new AbortController();
+  inflight.set(runId, controller);
+  try {
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]);
+    const value = await work(signal);
+    signal.throwIfAborted();
+    return value;
+  } catch (error) {
+    if (controller.signal.aborted) fail(409, '任务已停止');
+    throw error;
+  } finally {
+    inflight.delete(runId);
+  }
+}
 
 function dailyUsage(tenant, space) {
   return db.prepare(`SELECT count(*) AS model_calls, count(c.total_tokens) AS reported_calls,
@@ -23,14 +43,11 @@ export function bookRequest(run, scope, step) {
   }
   db.prepare('INSERT INTO agent_model_calls (run_id,step) VALUES (?,?)').run(run.key, step);
   audit({ user: run.user, executor: 'worker' }, 'agent.model', { ...run.event,
-    detail: step === 'plan' ? '提取检索词' : '整理已授权资料' });
+    detail: step === 'plan' ? '提取检索词' : run.sandbox ? '生成 Python 脚本' : '整理已授权资料' });
 }
 
 export async function requestModel(runId, step, url, init) {
-  const controller = new AbortController();
-  inflight.set(runId, controller);
-  try {
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
+  return withRunSignal(runId, 30000, async signal => {
     const response = await fetch(url, { ...init, signal });
     if (!response.ok || !response.body) {
       await response.body?.cancel();
@@ -49,12 +66,10 @@ export async function requestModel(runId, step, url, init) {
       db.prepare('UPDATE agent_model_calls SET total_tokens=? WHERE run_id=? AND step=?').run(tokens, runId, step);
     }
     return data.choices?.[0]?.message?.content;
-  } catch {
-    if (controller.signal.aborted) fail(409, '任务已停止');
+  }).catch(error => {
+    if (error.status === 409) throw error;
     fail(424, '模型调用失败或响应无效，请检查模型服务');
-  } finally {
-    inflight.delete(runId);
-  }
+  });
 }
 
 function member(req) {
@@ -66,7 +81,7 @@ function member(req) {
 function activity(req) {
   const { user, params: { spaceId } } = req;
   const owner = member(req).role === 'owner';
-  const rows = db.prepare(`SELECT r.id, r.created_at, r.agent_id, r.agent_version, r.engine,
+  const rows = db.prepare(`SELECT r.id, r.created_at, r.agent_id, r.agent_version, r.engine, r.use_sandbox,
       r.user_id, r.space_id, r.source_id, r.shared_id,
       (SELECT count(*) FROM agent_model_calls WHERE run_id=r.id) AS model_calls
     FROM agent_runs r WHERE r.tenant_id=? AND (r.space_id=? OR r.source_id=?)
@@ -81,6 +96,7 @@ function activity(req) {
     // publication becomes inaccessible. Do not expose the private agent name.
     return {
       id: row.id, created_at: row.created_at, agent_version: row.agent_version, engine: row.engine,
+      ...(row.use_sandbox && { use_sandbox: true }),
       name: agent?.version === row.agent_version ? agent.name : null,
       own: row.user_id === user.id, model_calls: row.model_calls,
       side: row.space_id === row.source_id ? 'local' : source ? 'incoming' : 'outgoing',
@@ -110,7 +126,7 @@ export default function registerActivity(app) {
   app.get(root, route(activity));
   app.post(root + '/:runId/stop', (req, res) => {
     withSession(req, stop);
-    inflight.get(req.params.runId)?.abort();
+    abortRun(req.params.runId);
     res.json({ ok: true });
   });
 }

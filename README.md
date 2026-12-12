@@ -9,6 +9,8 @@ Agent Team 是面向同一企业内多个团队的协作平台，目标是让团
 - **企业身份与空间协作**。支持本地账号和 [OIDC 单点登录](docs/oidc.md)。每位企业成员可创建空间，所有者管理成员权限、确认空间加入共享空间，并按资源和版本发布授权。共享写入先提交修订，再由来源空间审核。
 - **知识与数据源**。上传文本、Markdown，接入白名单内的 API 和远程 MCP 文本资源，手动或定时同步。通过 [只读 MCP Server](docs/connectors.md) 按个人令牌与实时权限开放检索和原文读取。
 - **Agent 与技能**。支持绑定多个指定版本的知识库和[版本化技能](docs/skills.md)，按成员与 Agent 权限运行。可选择内置本地摘录，或由部署方配置模型，根据任务自动提取检索词并生成回答。详见 [配置、授权和运行](docs/agents.md)。
+- **空间群聊**。可将本空间成员和 Agent 加入同一个群。群成员可发言、阅读历史消息，按自己的权限调用 Agent。空间所有者可以在群内单独限制某位成员调用某个 Agent。详见[群聊和会话隔离](docs/agents.md#空间群聊)。
+- **临时沙箱**。空间所有者可在「技能与配额 → 沙箱」选择[本地 Docker、远程 Docker 或 CubeSandbox](docs/sandbox-providers.md)。接入后，本空间 Agent 可在独立会话执行 Python 3 脚本。空闲自动清理，默认 10 分钟。未接入时脚本能力关闭。
 - **产物**。生成带引用的 Markdown 报告或受控的动态数据应用。支持预览、下载、授权、版本审核和来源权限复验。应用由所有者部署到 [独立 Docker 容器](docs/apps.md)，支持全文检索、表格筛选排序及数值合计，可切换版本、回滚和停用。
 - **资源控制**。所有者可设置空间策略、成员运行权限、单 Agent 能力上限和模型请求配额。任务面板显示运行次数、并发和模型报告的 Token 用量。发起人和相关空间所有者可停止任务。审计记录关键操作和授权结果。修改资料权限后，后续访问已生成的报告和应用也会复查。
 
@@ -29,6 +31,7 @@ npm start
 - `npm run build` 将浏览器端构建到 `dist/`。
 - `npm test` 使用隔离数据库、本地模拟服务和组件渲染测试。默认跳过依赖真实 Docker 的测试。
 - `APP_DOCKER_TEST=1 npm test` 额外启动临时容器验证部署与回滚，需要可用的 Docker 和本地 `node:24-bookworm-slim` 镜像。正常运行时用 `APP_DOCKER=1 npm start` 开启应用服务。
+- `SANDBOX_DOCKER_TEST=1 npm test` 额外验证真实沙箱的文件隔离、进程回收与销毁，需要 Docker 和本地 `python:3.13-slim-bookworm` 镜像。实际接入还需[设置企业和服务](docs/sandbox-providers.md)，再由空间所有者启用。
 
 默认监听 `127.0.0.1:3100`，可通过 `HOST` 和 `PORT` 配置。数据库默认路径为 `data/team.sqlite`，可通过 `DB_PATH` 指定。使用 HTTPS 时设置 `SECURE_COOKIE=1`。
 

@@ -11,7 +11,7 @@ db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mo
 export function initialize() {
   db.exec('BEGIN IMMEDIATE');
   try {
-    for (const schema of ['core', 'spaces', 'resources', 'knowledge', 'agents', 'apps', 'connectors', 'oidc']) {
+    for (const schema of ['core', 'spaces', 'resources', 'knowledge', 'agents', 'apps', 'connectors', 'oidc', 'sandbox', 'chats']) {
       db.exec(readFileSync(new URL('./' + schema + '.sql', import.meta.url), 'utf8'));
     }
     // Upgrade existing phase-one databases atomically. Preserve legacy KB descriptions.
@@ -24,6 +24,8 @@ export function initialize() {
     addColumn('members', 'agent_access', "TEXT NOT NULL DEFAULT 'inherit' CHECK (agent_access IN ('inherit','allow','deny'))");
     addColumn('agent_policies', 'daily_model_calls', 'INTEGER NOT NULL DEFAULT 20000 CHECK(daily_model_calls BETWEEN 1 AND 20000)');
     addColumn('agent_runs', 'stopped_by', 'TEXT REFERENCES users(id)');
+    addColumn('agent_runs', 'use_sandbox', 'INTEGER NOT NULL DEFAULT 0 CHECK(use_sandbox IN (0,1))');
+    addColumn('agent_limits', 'allow_script', 'INTEGER NOT NULL DEFAULT 1 CHECK(allow_script IN (0,1))');
     if (addColumn('resource_versions', 'name', 'TEXT')) {
       db.exec('UPDATE resource_versions SET name = (SELECT name FROM resources WHERE id = resource_id)');
     }

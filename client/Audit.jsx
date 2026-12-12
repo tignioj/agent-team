@@ -3,6 +3,8 @@ import { ScrollText } from 'lucide-react';
 import { api, Empty, formatTime, PageHeader, roleNames } from './ui.jsx';
 
 const operations = {
+  'chat.create': '创建群聊', 'chat.update': '编辑群聊', 'chat.access': '调整群内 Agent 权限', 'chat.message': '发送群消息',
+  'sandbox.configure': '配置空间沙箱', 'sandbox.execute': '执行沙箱脚本',
   'oidc.provision': '单点登录加入企业', 'oidc.link': '绑定企业身份',
   'skill.create': '创建技能', 'skill.update': '更新技能', 'skill.enable': '启用技能', 'skill.disable': '停用技能',
   'agent.model': '调用模型', 'agent.start': '启动 Agent', 'agent.complete': '完成 Agent 任务', 'agent.failed': 'Agent 任务失败',
@@ -41,6 +43,12 @@ const terms = {
 };
 
 const requests = {
+  'GET /api/spaces/:spaceId/sandbox': '查看沙箱配置', 'PUT /api/spaces/:spaceId/sandbox': '修改沙箱配置',
+  'GET /api/spaces/:spaceId/chats': '查看群聊列表', 'POST /api/spaces/:spaceId/chats': '创建群聊',
+  'GET /api/spaces/:spaceId/chats/options': '查看群聊候选成员',
+  'GET /api/spaces/:spaceId/chats/:chatId': '查看群聊', 'PUT /api/spaces/:spaceId/chats/:chatId': '修改群聊',
+  'PUT /api/spaces/:spaceId/chats/:chatId/access': '调整群内 Agent 权限',
+  'POST /api/spaces/:spaceId/chats/:chatId/messages': '发送群消息',
   'POST /api/resources/:id/runs': '运行 Agent', 'GET /api/resources/:id/runs': '查看运行记录',
   'PUT /api/spaces/:spaceId/agent-policy': '修改 Agent 运行策略',
   'GET /api/spaces/:spaceId/agent-activity': '查看空间运行情况',

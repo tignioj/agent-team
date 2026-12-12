@@ -1,0 +1,345 @@
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Bot, MessageCircle, MessagesSquare, Pencil, Plus, Search, Send, Users } from 'lucide-react';
+import { api, Avatar, Empty, Form, formatTime, Modal, PageHeader, roleNames } from './ui.jsx';
+import Report from './Report.jsx';
+import { providerName } from './Sandbox.jsx';
+import './chats.css';
+
+// Refresh whole pages so that revoking access also removes previously visible replies.
+function useChatData(path, interval) {
+  const [snapshot, setSnapshot] = useState({});
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    let timer, controller;
+    function cancel() {
+      clearTimeout(timer);
+      controller?.abort();
+    }
+    async function load() {
+      cancel();
+      if (document.hidden && interval) return;
+      controller = new AbortController();
+      const { signal } = controller;
+      try {
+        const data = await api(path, { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) });
+        if (!signal.aborted) setSnapshot({ path, data });
+      } catch (err) {
+        if (signal.aborted) return;
+        const error = err.name === 'TimeoutError' ? '群聊加载超时' : err.message;
+        // Keep unsent text through a network interruption. An access error clears the view.
+        setSnapshot(previous => err.status && err.status < 500 ? { error } : { ...previous, error });
+      } finally {
+        if (interval && !signal.aborted) timer = setTimeout(load, interval);
+      }
+    }
+    load();
+    if (interval) document.addEventListener('visibilitychange', load);
+    return () => {
+      cancel();
+      document.removeEventListener('visibilitychange', load);
+    };
+  }, [path, interval, revision]);
+  return { ...snapshot, refresh: () => setRevision(n => n + 1) };
+}
+
+function Loading({ state }) {
+  return state.error ? <div role="alert" className="row between error">{state.error}
+    <button className="btn small" onClick={state.refresh}>重试</button>
+  </div> : <p className="list-item muted" role="status">正在加载…</p>;
+}
+
+function ChatEditor({ base, room, me, close, saved }) {
+  const options = useChatData(base + '/options');
+  const [members, setMembers] = useState(() => room ? room.members.map(m => m.id) : [me]);
+  const [agents, setAgents] = useState(() => room ? room.agents.map(a => a.id) : []);
+  const [search, setSearch] = useState('');
+  async function save({ name }) {
+    const body = { name, member_ids: members, agent_ids: agents, version: room?.version };
+    const result = await api(room ? base + '/' + room.id : base, { method: room ? 'PUT' : 'POST', body });
+    saved(result.id);
+  }
+  function picker(title, items, ids, setIds, isAgent) {
+    const matches = items.filter(item => (item.name + ' ' + (item.email || '')).toLowerCase().includes(search.trim().toLowerCase()));
+    return <section>
+      <div className="row between"><strong>{title}</strong><small className="muted">已选 {ids.length}</small></div>
+      <div className="chat-options">
+        {!matches.length && <p className="muted">{items.length ? '无匹配项' : '暂无可添加的' + title}</p>}
+        {matches.map(item => <label key={item.id} className="row">
+          <input type="checkbox" checked={ids.includes(item.id)} disabled={!isAgent && item.id === me}
+            onChange={e => setIds(e.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id))} />
+          <span>{item.name}{!isAgent && item.id === me && '（我）'}
+            <small className="muted">{isAgent ? 'v' + item.version + ' · ' + ({ local: '本地', model: '模型生成' }[item.engine] || '未配置')
+              : item.email}</small></span>
+        </label>)}
+      </div>
+    </section>;
+  }
+  return <Modal wide title={room ? '编辑群聊' : '新建群聊'} onClose={close}>
+    {!options.data ? <Loading state={options} /> : <Form onSave={save} onCancel={close} submitLabel={room ? '保存更改' : '创建群聊'}>
+      <label className="field">群聊名称<input required autoFocus name="name" defaultValue={room?.name} maxLength={80} placeholder="例如，项目讨论组" /></label>
+      <div className="search chat-search"><Search size={16} /><input aria-label="搜索成员或 Agent" placeholder="搜索空间成员或 Agent"
+        value={search} onChange={e => setSearch(e.target.value)} /></div>
+      <div className="form-grid">
+        {picker('空间成员', options.data.members, members, setMembers, false)}
+        {picker('空间 Agent', options.data.agents, agents, setAgents, true)}
+      </div>
+      <p className="muted small-text">新成员可以查看历史消息。Agent 的调用和回复内容仍受个人权限限制。</p>
+    </Form>}
+  </Modal>;
+}
+
+function ChatMembers({ room, path, refresh, edit, close }) {
+  const [selected, setSelected] = useState('');
+  const [error, setError] = useState('');
+  const [savingVersion, setSavingVersion] = useState(0);
+  const saving = room.version < savingVersion;
+  const agent = room.can_set_access && (room.agents.find(a => a.id === selected) ?? room.agents[0]);
+  async function update(member, allowed) {
+    setSavingVersion(room.version + 1);
+    setError('');
+    try {
+      await api(path + '/access', { method: 'PUT', body: {
+        version: room.version, user_id: member.id, agent_id: agent.id, allowed,
+      } });
+    } catch (err) { setSavingVersion(0); setError(err.message); }
+    finally { refresh(); }
+  }
+  return <Modal title="成员与权限" wide onClose={close}>
+    <div className="stack">
+      <div className="row between"><h3>{room.name}</h3>
+        {room.can_manage && <button className="btn small" disabled={saving} onClick={edit}><Pencil />编辑群聊</button>}
+      </div>
+      <section>
+        <strong>群内 Agent · {room.agents.length}</strong>
+        {room.agents.map(a => <div key={a.id} className="row chat-person">
+          <span className="resource-icon agent"><Bot size={18} /></span>
+          <div>{a.name} · v{a.version}<small className="muted">{a.blocked || (a.sandbox && '已接入沙箱')}</small></div>
+          <span className={'badge' + (a.can_run ? ' green' : '')}>{a.can_run ? '我可调用' : '我不可调用'}</span>
+        </div>)}
+      </section>
+      {agent && <div className="chat-guard">
+        <label className="field">管理成员调用权限
+          <select value={agent.id} disabled={saving} onChange={e => setSelected(e.target.value)}>
+            {room.agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+        </label>
+        <p className="muted small-text" role="status">{saving ? '正在更新权限…' : '更改立即生效，仅限本群。禁止调用后，成员仍可查看有权阅读的回复。'}</p>
+      </div>}
+      {error && <p className="error" role="alert">{error}</p>}
+      <section>
+        <strong>群成员 · {room.members.length}</strong>
+        {room.members.map(m => <div key={m.id} className="row chat-person">
+          <Avatar name={m.name} />
+          <div>{m.name} <small className="muted">{roleNames[m.role]}</small><small className="muted">{m.email}</small></div>
+          {agent && m.role !== 'owner' && <select disabled={saving} aria-label={m.name + ' 调用 ' + agent.name}
+            value={agent.denied_ids.includes(m.id) ? 'deny' : 'inherit'}
+            onChange={e => update(m, e.target.value === 'inherit')}>
+            <option value="inherit">遵循空间权限</option><option value="deny">禁止在本群调用</option>
+          </select>}
+        </div>)}
+      </section>
+    </div>
+  </Modal>;
+}
+
+export function ChatMessage({ message, me }) {
+  const agent = message.agent_id || message.restricted;
+  const mine = !agent && message.user_id === me;
+  return <div className={'chat-message' + (mine ? ' mine' : '')}>
+    {agent ? <span className="resource-icon agent"><Bot size={18} /></span> : <Avatar name={message.name} />}
+    <div className="chat-entry">
+      <div className="row small-text chat-meta"><strong>{message.name}</strong>
+        {agent && <span className="chat-agent-tag">Agent</span>}
+        {message.use_sandbox && <span>沙箱</span>}<time>{formatTime(message.created_at)}</time>
+      </div>
+      <div className="chat-bubble">
+        {message.target_name && <strong className="chat-mention">@{message.target_name} </strong>}
+        {message.restricted ? <span className="muted">你没有权限查看此回复。</span>
+          : message.use_sandbox ? <pre>{message.content}</pre>
+          : agent ? <Report content={message.content} /> : <span>{message.content}</span>}
+      </div>
+    </div>
+  </div>;
+}
+
+function Transcript({ room, me, earlier, older, latest, forceScroll }) {
+  const log = useRef(null);
+  const pinned = useRef(true);
+  const last = room.messages.at(-1)?.id;
+  useLayoutEffect(() => {
+    if (pinned.current || forceScroll.current) log.current.scrollTop = log.current.scrollHeight;
+    forceScroll.current = false;
+  }, [last]);
+  return <div className="chat-log" ref={log} role="log" aria-label="群聊消息" tabIndex={0} onScroll={e => {
+    const el = e.currentTarget;
+    pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 50;
+  }}>
+    {room.more && <button className="text-btn chat-history" onClick={() => older(room.messages[0].id)}>查看更早消息</button>}
+    {!room.messages.length && <Empty icon={MessageCircle} title="还没有消息"
+      description={room.agents.length ? '发送群消息，或在下方选择一位 Agent 发起任务。' : '发条消息，开始讨论吧。'} />}
+    {room.messages.map(message => <ChatMessage key={message.id} message={message} me={me} />)}
+    {earlier && <div className="row chat-history">
+      <button className="btn small" onClick={() => older(null)}>下一页</button>
+      <button className="text-btn" onClick={latest}>返回最新消息</button>
+    </div>}
+  </div>;
+}
+
+const agentKey = a => a.id + '/' + a.version + (a.sandbox ? '/' + a.sandbox.version : '');
+
+export function ChatComposer({ room, path, sent, hidden }) {
+  const [target, setTarget] = useState('');
+  const [sandbox, setSandbox] = useState(false);
+  const [text, setText] = useState('');
+  const [keyword, setKeyword] = useState('');
+  const [consent, setConsent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const agent = room.agents.find(a => agentKey(a) === target);
+  const model = agent?.engine === 'model';
+  const scriptOnly = agent?.sources_count === 0;
+  const runScript = !!agent?.sandbox && (scriptOnly || sandbox);
+  const blocked = target && (!agent?.can_run || (sandbox && !agent?.sandbox) || (scriptOnly && !runScript));
+  const limit = !agent ? 4000 : model ? 1000 : runScript ? 8000 : 80;
+  const prompt = !agent ? '发送群消息' : model ? (runScript ? '描述需要用 Python 完成的任务' : '输入任务说明')
+    : runScript ? '输入 Python 脚本，例如 print(sum(range(10)))' : '输入检索关键词，例如「保修期」';
+  const ready = !busy && !blocked && !!text.trim() && text.length <= limit && (!model || consent);
+
+  async function send(event) {
+    event.preventDefault();
+    if (!ready) return;
+    setBusy(true);
+    setError('');
+    setConsent(false);
+    try {
+      const body = { content: text };
+      if (agent) {
+        body.agent_id = agent.id;
+        body.version = agent.version;
+        if (model) body.confirm_model = true;
+        if (model && !runScript && keyword.trim()) body.q = keyword.trim();
+        if (runScript) {
+          body.use_sandbox = true;
+          body.sandbox_version = agent.sandbox.version;
+        }
+      }
+      await api(path + '/messages', { method: 'POST', body });
+      setText('');
+      setKeyword('');
+      sent();
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
+  return <form className="chat-composer" hidden={hidden} onSubmit={send}>
+    <div className="row chat-target">
+      <select aria-label="发送方式" value={target} disabled={busy} onChange={e => {
+        setTarget(e.target.value); setSandbox(false); setConsent(false); setKeyword(''); setError('');
+      }}>
+        <option value="">群消息</option>
+        {target && !agent && <option disabled value={target}>Agent 已变更，请重新选择</option>}
+        {room.agents.map(a => <option key={a.id} value={agentKey(a)} disabled={!a.can_run}>
+          @{a.name}{!a.can_run ? '（不可调用）' : ''}
+        </option>)}
+      </select>
+      {agent?.sandbox && <label className="row">
+        <input type="checkbox" checked={runScript} disabled={busy || scriptOnly}
+          onChange={e => { setSandbox(e.target.checked); setConsent(false); }} />沙箱执行
+      </label>}
+      {model && !runScript && <input aria-label="检索关键词" placeholder="检索关键词（可选）" maxLength={80}
+        value={keyword} disabled={busy} onChange={e => setKeyword(e.target.value)} />}
+      {agent && !model && !runScript && <small className="muted">本地摘录</small>}
+    </div>
+    {runScript && <p className="muted small-text">{providerName(agent.sandbox.provider)} 空闲 {agent.sandbox.idle_minutes} 分钟后清理。输入和结果保留在群聊中。</p>}
+    <textarea rows={2} required aria-label={prompt} placeholder={prompt} maxLength={limit} value={text} disabled={busy}
+      className={runScript && !model ? 'chat-code' : ''} onChange={e => setText(e.target.value)}
+      onKeyDown={e => {
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+          e.preventDefault();
+          e.currentTarget.form.requestSubmit();
+        }
+      }} />
+    {model && <label className="row chat-consent"><input type="checkbox" required checked={consent} disabled={busy}
+      onChange={e => setConsent(e.target.checked)} />{runScript ? '允许将任务发送至模型服务并在沙箱中执行生成的 Python 脚本' : '允许将本次任务和命中资料发送至模型服务'}</label>}
+    {(blocked || error) && <p className="error" role="alert">{blocked ? '当前无法调用此 Agent，请重新选择。' : error}</p>}
+    <div className="row between chat-send">
+      <small className="muted"><span>Ctrl / ⌘ + Enter 发送</span></small>
+      <div className="row"><small className={text.length > limit ? 'red-text' : 'muted'}>{text.length} / {limit}</small>
+        <button className="btn primary" disabled={!ready}><Send />{busy ? (agent ? '正在运行…' : '发送中…') : agent ? '发送并运行' : '发送'}</button>
+      </div>
+    </div>
+  </form>;
+}
+
+function ChatRoom({ base, id, me, updated, notify }) {
+  const path = base + '/' + id;
+  const [dialog, setDialog] = useState(null);
+  const [history, setHistory] = useState([]);
+  const forceScroll = useRef(false);
+  const page = path + (history.length ? '?before=' + history.at(-1) : '');
+  const state = useChatData(page, 4000);
+  const room = state.data;
+  function refresh() {
+    state.refresh();
+    updated();
+  }
+  if (!room) return <Loading state={state} />;
+  return <section className="chat-room">
+    <header className="row between">
+      <div><h2>{room.name}</h2><small className="muted">{room.members.length} 位成员 · {room.agents.length} 个 Agent</small></div>
+      <button className="btn small" onClick={() => setDialog('members')}><Users />成员与权限</button>
+    </header>
+    {state.error && <Loading state={state} />}
+    {state.path !== page ? <p className="chat-log muted" role="status">正在加载消息…</p> :
+      <Transcript key={page} room={room} me={me} forceScroll={forceScroll} earlier={history.length > 0}
+        older={before => setHistory(before ? [...history, before] : history.slice(0, -1))} latest={() => setHistory([])} />}
+    <ChatComposer hidden={history.length > 0 || state.path !== page} room={room} path={path} sent={() => {
+      forceScroll.current = true;
+      setHistory([]);
+      refresh();
+    }} />
+    {dialog === 'members' && <ChatMembers room={room} path={path} refresh={state.refresh}
+      edit={() => setDialog({ room })} close={() => setDialog(null)} />}
+    {dialog?.room && room.can_manage && <ChatEditor base={base} room={dialog.room} me={me}
+      close={() => setDialog(null)} saved={() => { setDialog(null); refresh(); notify('群聊已更新'); }} />}
+  </section>;
+}
+
+export default function Chats({ space, data, notify }) {
+  const base = '/spaces/' + space.id + '/chats';
+  const state = useChatData(base, 12000);
+  const [selected, setSelected] = useState('');
+  const [creating, setCreating] = useState(false);
+  const rooms = state.data;
+  const active = rooms?.find(room => room.id === selected) ?? rooms?.[0];
+  const canCreate = space.role !== 'viewer';
+  useEffect(() => {
+    if (rooms) setSelected(id => rooms.some(room => room.id === id) ? id : rooms[0]?.id ?? '');
+  }, [rooms]);
+  return <>
+    <PageHeader title="群聊" description="和空间成员一起讨论，按个人权限调用群内 Agent。">
+      {canCreate && <button className="btn primary" onClick={() => setCreating(true)}><Plus />新建群聊</button>}
+    </PageHeader>
+    {state.error && rooms && <Loading state={state} />}
+    {!rooms ? <Loading state={state} /> : !active ? <div className="panel">
+      <Empty icon={MessagesSquare} title="还没有加入群聊"
+        description={canCreate ? '新建群聊，邀请空间成员和 Agent 一起协作。' : '请联系同事将你加入群聊。'} />
+    </div> : <div className="panel chat-board">
+      <aside className="chat-list">
+        <div className="row between muted small-text">我的群聊<span>{rooms.length}</span></div>
+        {rooms.map(room => <button key={room.id} className="row" aria-current={room.id === active.id}
+          onClick={() => setSelected(room.id)}>
+          <span className="mini-mark"><MessagesSquare size={17} /></span>
+          <span><strong>{room.name}</strong><small>{room.member_count} 人 · {room.agent_count} 个 Agent</small></span>
+        </button>)}
+      </aside>
+      <select className="chat-switch" aria-label="切换群聊" value={active.id} onChange={e => setSelected(e.target.value)}>
+        {rooms.map(room => <option key={room.id} value={room.id}>{room.name}</option>)}
+      </select>
+      <ChatRoom key={active.id} base={base} id={active.id} me={data.user.id} updated={state.refresh} notify={notify} />
+    </div>}
+    {creating && <ChatEditor base={base} me={data.user.id} close={() => setCreating(false)} saved={id => {
+      setCreating(false); setSelected(id); state.refresh(); notify('群聊已创建');
+    }} />}
+  </>;
+}

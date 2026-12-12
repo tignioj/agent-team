@@ -32,7 +32,6 @@ function Editor({ resource, createKb, createAgent, context, onClose, onSave }) {
     if (configure) {
       if (!values.agent) throw new Error('请等待配置加载完成');
       values.agent = JSON.parse(values.agent);
-      if (!values.agent.sources.length) throw new Error('请至少绑定一个有检索权限的知识库');
     }
     const result = await api(resource ? '/resources/' + resource.id : '/resources', {
       method: resource ? 'PUT' : 'POST',
@@ -229,7 +228,8 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
           {expanded && !!resource.content && <pre className="resource-content kb-description">{resource.content}</pre>}
           <Knowledge {...{ resource, context, reload, notify }} />
         </> : resource.kind === 'agent'
-          ? <AgentConsole key={resource.id + ':' + resource.version} {...{ resource, context, space, openArtifact }} history={!!version} />
+          ? <AgentConsole key={[resource.id, resource.version, resource.agent?.sandbox?.version].join(':')}
+              {...{ resource, context, space, openArtifact }} history={!!version} />
           : resource.kind === 'app'
             ? <Apps key={resource.id + ':' + resource.version} {...{ resource, context, notify }} />
             : <Report content={resource.content} />}

@@ -2,18 +2,19 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Building2, Check, ChevronDown, CircleAlert, FolderClosed, Library, LogOut, Menu,
-  Network, Puzzle, Plus, RefreshCw, ScrollText, Users, UsersRound, X,
+  MessagesSquare, Network, Puzzle, Plus, RefreshCw, ScrollText, Users, UsersRound, X,
 } from 'lucide-react';
 import './style.css';
 import { api, Avatar, Empty, Form, Logo, Modal, roleNames, setActingUser } from './ui.jsx';
 import { SignIn, UsersPage } from './Accounts.jsx';
 import { HubsPage, MembersPage } from './Governance.jsx';
 import Skills from './Skills.jsx';
+import Chats from './Chats.jsx';
 import Resources from './Resources.jsx';
 import AuditPage from './Audit.jsx';
 
 const navigation = [
-  ['resources', '资源库', Library], ['skills', '技能与配额', Puzzle], ['members', '空间成员', Users],
+  ['resources', '资源库', Library], ['chats', '群聊', MessagesSquare], ['skills', '技能与配额', Puzzle], ['members', '空间成员', Users],
   ['hubs', '共享空间', Network], ['users', '企业成员', UsersRound], ['audit', '审计日志', ScrollText],
 ];
 
@@ -29,7 +30,7 @@ function Workspace({ data, refresh, notify }) {
   const switchRef = useRef(null);
   const space = spaces.find(s => s.id === spaceId) || spaces[0];
   const canAudit = user.is_admin || ['owner', 'admin'].includes(space?.role);
-  const current = (section === 'audit' && !canAudit) || (section === 'skills' && !space) ? 'resources' : section;
+  const current = (section === 'audit' && !canAudit) || (['skills', 'chats'].includes(section) && !space) ? 'resources' : section;
   const activeSharedId = data.participation.some(p =>
     p.status === 'active' && p.space_id === space?.id && p.hub_id === sharedId) ? sharedId : '';
   const approvals = space?.role === 'owner' && data.participation.filter(row =>
@@ -110,7 +111,7 @@ function Workspace({ data, refresh, notify }) {
         </div>}
       </div>
       <nav>
-        {navigation.filter(([key]) => (key !== 'audit' || canAudit) && (key !== 'skills' || space)).map(([key, label, Icon]) =>
+        {navigation.filter(([key]) => (key !== 'audit' || canAudit) && (!['skills', 'chats'].includes(key) || space)).map(([key, label, Icon]) =>
           <React.Fragment key={key}>
             {key === 'resources' && <div className="nav-title">工作空间</div>}
             {key === 'users' && <div className="nav-title">企业管理</div>}
@@ -145,6 +146,7 @@ function Workspace({ data, refresh, notify }) {
             description="空间用于管理团队成员、资源和共享权限。你也可以请空间管理员将你添加到已有空间。">
             <button className="btn primary" onClick={openSpaceForm}><Plus />新建空间</button>
           </Empty></div>)}
+        {current === 'chats' && <Chats {...common} />}
         {current === 'skills' && <Skills {...common} />}
         {current === 'members' && <MembersPage {...common} />}
         {current === 'hubs' && <HubsPage {...common} />}

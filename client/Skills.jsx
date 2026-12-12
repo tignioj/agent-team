@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Download, Gauge, History, LockKeyhole, Pencil, Plus, Puzzle, RotateCcw, ShieldCheck } from 'lucide-react';
+import { Box, Download, Gauge, History, LockKeyhole, Pencil, Plus, Puzzle, RotateCcw, ShieldCheck } from 'lucide-react';
 import { api, Confirm, Empty, Form, formatTime, Modal, PageHeader } from './ui.jsx';
 import AgentActivity from './AgentActivity.jsx';
+import Sandbox from './Sandbox.jsx';
 import './agents.css';
 import './skill-versions.css';
 
@@ -158,7 +159,7 @@ export default function Skills({ space, notify, data }) {
   const owner = space.role === 'owner';
   const manage = owner || space.role === 'admin';
   const readOnly = tab === 'skills' ? !manage : !owner;
-  const description = tab === 'policy'
+  const description = tab === 'sandbox' ? '为本空间的 Agent 设置脚本执行环境和空闲清理时间。' : tab === 'policy'
     ? (owner ? '管理本空间的运行任务、执行权限和用量上限。' : '可停止自己在本空间发起的任务。运行策略由空间所有者设置。')
     : manage ? '管理技能版本，供本空间的 Agent 按需绑定。'
       : space.role === 'viewer' ? '访客可以查看技能名称、输出格式和启停状态。'
@@ -186,8 +187,9 @@ export default function Skills({ space, notify, data }) {
     <div className="tabs">
       <button className={tab === 'skills' ? 'active' : ''} onClick={() => setTab('skills')}><Puzzle size={16} /> 技能库</button>
       <button className={tab === 'policy' ? 'active' : ''} onClick={() => setTab('policy')}><Gauge size={16} /> 资源控制</button>
+      <button className={tab === 'sandbox' ? 'active' : ''} onClick={() => setTab('sandbox')}><Box size={16} /> 沙箱</button>
     </div>
-    {error ? <p className="error">{error}</p> : settings && (tab === 'policy'
+    {tab === 'sandbox' ? <Sandbox {...{ path, data, notify }} /> : error ? <p className="error">{error}</p> : settings && (tab === 'policy'
       ? <div className={owner ? '' : 'policy-view'}><Policy key={space.id + space.role} {...settings} {...{ owner, path, notify }}
           save={body => save('/agent-policy', 'PUT', body, '运行策略已更新')} /></div>
       : <div className="panel">
