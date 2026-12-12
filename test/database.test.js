@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { instance } from './instance.js';
 import { setup } from './helpers.js';
+import { legacyDatabase } from './fixtures/legacy-database.js';
 
 const { processNextIndex } = await import('../server/indexing.js');
 const run = promisify(execFile);
@@ -138,4 +139,64 @@ test('拒绝空库、非数据库、辅助文件冲突和损坏的全文索引�
   await assert.rejects(cli(file, 'verify', invalid));
   await assert.rejects(cli(file, 'restore', invalid, path + '.second'));
   await assert.rejects(stat(path + '.second'), { code: 'ENOENT' });
+});
+
+for (const indexed of [false, true]) {
+  test('初期' + (indexed ? '文件检索' : '文本资源') + '库可在升级前离线备份，迁移仅作用于副本', async t => {
+    const { path } = await instance(t);
+    const source = path + '.legacy', file = path + '.pre-upgrade';
+    const original = new DatabaseSync(source);
+    try { legacyDatabase(original, indexed); } finally { original.close(); }
+    const before = await readFile(source);
+    const backup = await cli(source, 'backup', file);
+    assert.match(backup.stdout, /临时副本完成迁移校验/);
+    if (!indexed) assert.match(backup.stdout, /原版无全文索引/);
+    const snapshot = await readFile(file);
+    await cli(source, 'verify', file);
+    await cli(source, 'restore', file, path);
+    assert.deepEqual(await readFile(source), before);
+    assert.deepEqual(await readFile(file), snapshot);
+    const old = new DatabaseSync(file, { readOnly: true });
+    try {
+      assert.equal(old.prepare("SELECT 1 FROM sqlite_schema WHERE name='agent_runs'").get(), undefined);
+      assert.equal(old.prepare('SELECT digest FROM sessions').get().digest, 'old-session');
+      assert.equal(old.prepare("SELECT count(*) n FROM sqlite_schema WHERE name='document_search'").get().n, Number(indexed));
+    } finally { old.close(); }
+    const restored = new DatabaseSync(path, { readOnly: true });
+    try {
+      const version = restored.prepare('SELECT * FROM resource_versions').get();
+      assert.equal(version.name, indexed ? '旧产品手册' : '产品知识库');
+      assert.equal(version.content, '原有资料');
+      assert.equal(restored.prepare('SELECT count(*) n FROM sessions').get().n, 0);
+      assert.equal(restored.prepare("SELECT count(*) n FROM audit_events WHERE action='database.restore'").get().n, 1);
+      const grant = restored.prepare('SELECT * FROM grants').get();
+      assert.equal(grant.resource_version, 1);
+      assert.equal(grant.can_run, 0);
+      assert.equal(grant.can_download, 0);
+      assert.equal(restored.prepare("SELECT count(*) n FROM document_search WHERE document_search MATCH '三年保修'").get().n,
+        Number(indexed));
+    } finally { restored.close(); }
+  });
+}
+
+test('缺表、缺列、损坏的旧全文索引不能降级为无索引快照，拒绝发布目标文件', async t => {
+  const { path } = await instance(t);
+  for (const [i, damage] of [
+    'DROP TABLE document_search',
+    'DROP TABLE document_chunks',
+    'DROP TABLE resource_acl',
+    'ALTER TABLE sessions RENAME COLUMN digest TO removed',
+    "INSERT INTO document_search(document_search,rowid,body) VALUES('delete',1,'三年保修')",
+  ].entries()) {
+    const source = path + '.damaged-' + i;
+    const db = new DatabaseSync(source);
+    try { legacyDatabase(db, true); db.exec(damage); }
+    finally { db.close(); }
+    const before = await readFile(source);
+    await assert.rejects(cli(source, 'backup', path));
+    await assert.rejects(cli(source, 'verify', source));
+    await assert.rejects(cli(source, 'restore', source, path));
+    await assert.rejects(stat(path), { code: 'ENOENT' });
+    assert.deepEqual(await readFile(source), before);
+  }
 });

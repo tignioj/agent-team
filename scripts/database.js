@@ -1,8 +1,9 @@
 import { backup, DatabaseSync } from 'node:sqlite';
-import { chmod, link, lstat, mkdir, mkdtemp, open, rm } from 'node:fs/promises';
+import { chmod, copyFile, link, lstat, mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { interruptRuns } from '../server/recovery.js';
+import { snapshotFormat } from './snapshot-format.js';
 
 process.umask(0o077);
 
@@ -22,9 +23,7 @@ async function snapshot(source, target) {
   const db = new DatabaseSync(source, { readOnly: true });
   try {
     db.exec('PRAGMA busy_timeout=5000;');
-    const tables = db.prepare(`SELECT count(*) AS n FROM sqlite_schema WHERE type='table'
-      AND name IN ('tenants','resources','document_search','audit_events','agent_runs')`).get();
-    if (tables.n !== 5) throw new Error('文件不是受支持的同域数据库');
+    snapshotFormat(db);
     await backup(db, target, { rate: 256 });
   } finally { db.close(); }
   await chmod(target, 0o600);
@@ -36,20 +35,23 @@ function verify(file) {
     // Only operate on a private scratch copy. FTS5 rank=1 checks the index
     // against its external content, including otherwise invisible stale rows.
     db.exec('PRAGMA journal_mode=DELETE; PRAGMA foreign_keys=ON;');
+    const format = snapshotFormat(db);
     const rows = db.prepare('PRAGMA integrity_check').all();
     if (rows.length !== 1 || rows[0].integrity_check !== 'ok') throw new Error('SQLite 完整性校验未通过');
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('外键校验未通过');
-    db.exec("INSERT INTO document_search(document_search,rank) VALUES('integrity-check',1)");
+    if (format.indexed) db.exec("INSERT INTO document_search(document_search,rank) VALUES('integrity-check',1)");
+    return format;
   } finally { db.close(); }
 }
 
-async function restore(file) {
+async function upgrade(file, restore) {
   // Import only after pointing core at the disposable working file. Migrations
   // and cleanup must never run against DB_PATH or the supplied snapshot.
   process.env.DB_PATH = file;
   const { db, initialize } = await import('../server/core.js');
   try {
     initialize();
+    if (!restore) return;
     db.exec('PRAGMA secure_delete=ON; BEGIN IMMEDIATE;');
     try {
       interruptRuns(db);
@@ -98,10 +100,14 @@ async function main([operation, ...args]) {
   const temp = join(dir, 'snapshot.sqlite');
   try {
     await snapshot(source, temp);
-    verify(temp);
-    if (operation === 'restore') {
-      await restore(temp);
-      verify(temp);
+    const format = verify(temp);
+    if (operation === 'restore' || format.legacy) {
+      // Exercise migrations without changing the schema of a rollback copy.
+      const trial = operation === 'backup' ? join(dir, 'trial.sqlite') : temp;
+      if (trial !== temp) await copyFile(temp, trial);
+      await upgrade(trial, operation === 'restore');
+      if (verify(trial).legacy) throw new Error('数据库结构升级未完成');
+      if (format.legacy) console.log('旧版数据库已在临时副本完成迁移校验');
     }
     if (target) {
       const file = await open(temp, 'r');
@@ -112,7 +118,8 @@ async function main([operation, ...args]) {
       await link(temp, target);
     }
     console.log({ backup: '备份成功', verify: '校验通过', restore: '已恢复至新文件，启用前请复核账号、授权与外部配置' }[operation]);
-    console.log('SQLite、外键与全文索引校验通过' + (target ? ' · ' + target : ''));
+    const checks = format.indexed || operation === 'restore' ? 'SQLite、外键与全文索引' : 'SQLite 与外键（原版无全文索引）';
+    console.log(checks + '校验通过' + (target ? ' · ' + target : ''));
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
