@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronLeft, Play, Plus, X } from 'lucide-react';
 import { api, Confirm, Form, Modal } from './ui.jsx';
 import { Citations, CitedReport } from './Citations.jsx';
+import TaskHistory, { failures } from './TaskHistory.jsx';
 
 const statuses = { open: '待处理', active: '进行中', running: '执行中', review: '待验收', done: '已完成', cancelled: '已取消' };
 const preset = ['拆解原消息中的问题，列出需要核实的要点', '检索相关资料，提取可核验的依据', '对照上一步结果分析差异，标明不确定项', '综合原问题和上一步结果，编写带来源的报告'];
@@ -63,11 +64,18 @@ function Plan({ room, task }) {
   </section>;
 }
 
-function TaskAction({ room, task, path, action, me, cancel, saved, source }) {
+function TaskAction({ room, task, path, action, me, cancel, saved, source, failed }) {
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const [publish, setPublish] = useState(false);
   const [version] = useState(task?.version);
+  const [running, setRunning] = useState(false);
+  const stale = !running && version !== task?.version;
   const step = task?.steps[task.step];
-  const labels = { create: '创建任务', run: '执行本步骤', assign: '保存分工', replan: '重置进度并保存',
+  const labels = { create: '创建任务', run: task?.retry_reason ? '确认重试' : '执行本步骤', assign: '保存分工', replan: '重置进度并保存',
     submit: '提交验收', approve: '确认通过', return: '退回重做', cancel: '取消任务' };
   async function save({ plan, ...form }) {
     const body = { ...form, action, ...(plan && { steps: JSON.parse(plan) }) };
@@ -75,12 +83,24 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source }) {
       await api(path + '/tasks', { method: 'POST', body: { ...body, source_id: source.id, chat_version: room.version } });
     } else {
       const run = action === 'run';
-      await api(path + '/tasks/' + task.id + (run ? '/run' : ''), { method: run ? 'POST' : 'PUT',
-        body: { ...body, version, confirm_model: form.confirm === 'on', confirm_publish: publish } });
+      if (run) setRunning(true);
+      try {
+        await api(path + '/tasks/' + task.id + (run ? '/run' : ''), { method: run ? 'POST' : 'PUT',
+          body: { ...body, version, confirm_model: form.confirm === 'on', confirm_publish: publish } });
+      } catch (error) {
+        if (!run) throw error;
+        // A failed step can advance the task version twice. The HTTP reply
+        // might also be lost after a successful commit. Never replay it.
+        if (active.current) failed(error);
+        return;
+      }
     }
-    saved();
+    if (active.current) saved();
   }
-  return <Form onCancel={cancel} onSave={save} submitLabel={labels[action]}>
+  return <Form onCancel={running ? null : cancel} onSave={save} submitLabel={labels[action]} disabled={stale}>
+    {stale && <div className="chat-guard" role="alert">
+      任务已有新进度，此处不能继续提交。<button type="button" className="text-btn" onClick={cancel}>核对当前任务</button>
+    </div>}
     {action === 'create' && <>
       <blockquote className="chat-quote">{source.content.slice(0, 300)}</blockquote>
       <label className="field">任务标题<input maxLength={100} name="title" required autoFocus /></label>
@@ -89,7 +109,8 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source }) {
     {['create', 'replan'].includes(action) && <Plan room={room} task={task} />}
     {action === 'run' && step && <>
       <p>以你的权限调用「{step.name}」完成第 {task.step + 1} 步，结果将发送到群聊。</p>
-      {step.engine === 'model' && <label className="row"><input type="checkbox" required name="confirm" />
+      {task.retry_reason && <p className="chat-guard">本次重试计入新的运行用量，保留此前已完成的步骤。</p>}
+      {step.engine === 'model' && <label className="row"><input type="checkbox" required name="confirm" disabled={running || stale} />
         同意将原消息、上一步结果、步骤说明及命中资料发送给模型</label>}
     </>}
     {action === 'submit' && <label className="field">核实结果<textarea required name="content" maxLength={4000} rows={4} /></label>}
@@ -125,6 +146,7 @@ function TaskDetail({ task, path, spaceId, act, openArtifact }) {
         <p className="muted">{s.task}</p>{s.blocked && <small className="red-text">{s.blocked}</small>}</div>
     </div>)}
     {task.note && <p className="chat-guard">验收意见 · {task.note}</p>}
+    {task.retry_reason && <p className="chat-guard" role="status">第 {task.step + 1} 步上次{failures[task.retry_reason]}，进度已保留。请核对资料、授权和步骤说明，再决定是否重试。</p>}
     {result && <section className="stack">
       <strong>{result.name} · 当前结果</strong>
       <CitedReport content={full?.content ?? result.content} references={result.references} spaceId={spaceId}
@@ -137,7 +159,8 @@ function TaskDetail({ task, path, spaceId, act, openArtifact }) {
     {task.artifact && <button className="btn" onClick={() => openArtifact(task.artifact.id)}>打开报告 · {task.artifact.name}</button>}
     <div className="row">
       {task.mine && working && (step
-        ? <button className="btn primary" disabled={!!step.blocked} onClick={() => act('run')}><Play />运行第 {task.step + 1} 步</button>
+        ? <button className="btn primary" disabled={!!step.blocked} onClick={() => act('run')}><Play />
+          {task.retry_reason ? '重试' : '运行'}第 {task.step + 1} 步</button>
         : <button className="btn primary" onClick={() => act('submit')}>填写核实结果</button>)}
       {task.review && task.status === 'review' && <>
         <button className="btn primary" disabled={result?.truncated && !full} onClick={() => act('approve')}>验收通过</button>
@@ -149,6 +172,7 @@ function TaskDetail({ task, path, spaceId, act, openArtifact }) {
         <button className="text-btn red-text" onClick={() => act('cancel')}>取消任务</button>
       </>}
     </div>
+    <TaskHistory {...{ task, path }} />
   </>;
 }
 
@@ -156,12 +180,22 @@ export default function ChatTasks({ room, path, spaceId, messageId, me, close, r
   const [selected, setSelected] = useState(taskId ?? '');
   const [withdraw, setWithdraw] = useState(null);
   const [action, setAction] = useState(messageId ? 'create' : '');
+  const [attempt, setAttempt] = useState(null);
+  useEffect(() => {
+    setAttempt(last => last?.checking ? { ...last, checking: false } : last);
+  }, [room]);
   const task = room.tasks.find(row => row.id === selected);
   const source = room.messages.find(row => row.id === messageId);
   const unavailable = action === 'create' ? !source || source.restricted : selected && (!task || task.restricted);
   const cancel = () => action === 'create' ? close() : setAction('');
-  const list = () => { setSelected(''); setAction(''); back?.(); };
+  const list = () => { setSelected(''); setAttempt(null); setAction(''); back?.(); };
   const saved = () => { refresh(); list(); };
+  function failed(error) {
+    setAttempt({ checking: true, step: task.step,
+      message: error.status ? error.message : '没有收到执行结果，请核对最新进度。' });
+    setAction('');
+    refresh();
+  }
   const title = back ? '群任务 · ' + room.name : action === 'create' ? '消息转任务' : '群任务';
   return <Modal title={title} wide onClose={close}>
     <div className="task-board stack">
@@ -176,8 +210,16 @@ export default function ChatTasks({ room, path, spaceId, messageId, me, close, r
           <p className="muted">负责人 · {member(room, task.assignee_id)}　验收人 · {member(room, task.reviewer_id)}</p>
           {task.assignment_issue && <p role="alert" className="error">{task.assignment_issue}</p>}
         </>}
-        {action ? <TaskAction key={action} {...{ room, path, task, me, action, cancel, saved, source }} />
-          : task ? <TaskDetail key={task.version} task={task} path={path} spaceId={spaceId} act={setAction} openArtifact={openArtifact} />
+        {attempt?.checking ? <div className="row" role="status">正在核对执行进度…
+          <button className="text-btn" onClick={refresh}>重新获取进度</button>
+        </div> : action ? <TaskAction key={action} {...{ room, path, task, me, action, cancel, saved, source, failed }} />
+          : task ? <>
+            {attempt && (task.step > attempt.step
+              ? <p role="status">该步骤已有结果，请按当前进度继续。</p>
+              : <p className="error" role="alert">{attempt.message}</p>)}
+            <TaskDetail key={task.version} task={task} path={path} spaceId={spaceId}
+              act={next => { setAttempt(null); setAction(next); }} openArtifact={openArtifact} />
+          </>
           : !room.tasks.length ? <p className="muted">在群消息下选择「转任务」，分配核实人或安排 Agent 步骤。</p>
           : room.tasks.map(t => t.restricted ? <div className="row between" key={t.id}>
             <p className="muted">来源受限，无法查看此任务。</p>

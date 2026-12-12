@@ -27,6 +27,7 @@ const groups = [
   ['agent_conversations', 'agent_memories', 'agent_tools', 'chat_tasks', 'conversation_turns',
     'skill_offers', 'tool_calls', 'tool_reconciliations'],
   ['space_sources'],
+  ['chat_task_events'],
 ];
 
 export function snapshotFormat(db) {
@@ -45,6 +46,9 @@ export function snapshotFormat(db) {
   if (columns('resources').has('deleted_at') || columns('resource_versions').has('name')) last = Math.max(last, 0);
   if (columns('members').has('agent_access')) last = Math.max(last, 1);
   if (columns('data_connections').has('policy_version')) last = Math.max(last, 4);
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='chat_task_failure_history'").get()) {
+    last = Math.max(last, 5);
+  }
   if (groups.slice(0, last + 1).flat().some(name => !valid(name)) ||
       (last >= 1 && !valid('owner_rejoins')) || (last >= 3 && !valid('admin_handoffs'))) {
     throw new Error('同域数据库表不完整，请检查备份来源');

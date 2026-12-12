@@ -297,3 +297,103 @@ test('模型执行期间撤回验收人的来源权限，本步不落消息或�
   assert.equal((await detail(owner)).tasks[0].status, 'review');
   assert.doesNotMatch(JSON.stringify(await detail(viewer)), /财务办理/);
 });
+
+test('执行记录按版本保留，失败只重试当前步，旧版、越权和未确认请求不生成新记录', async t => {
+  const { start, owner, editor, chat, request, detail, plan, calls, db, kb } =
+    await group(t, 'retry', (_, attempt) => attempt === 1 ? '未提供引用' : '外部答复内容 [1]');
+  const task = await start(owner, { steps: plan });
+  const url = chat + '/tasks/' + task.id;
+  const run = (version, confirm_model, status) => request(editor, 'POST', url + '/run', { version, confirm_model }, status);
+  const events = (who, version, status) => request(who, 'GET', url + '/history?version=' + version, undefined, status);
+  const first = await run(1, false);
+  await run(first.version, true, 409);
+  const failed = (await detail(editor)).tasks[0];
+  assert.equal(failed.version, 5);
+  assert.equal(failed.step, 1);
+  assert.equal(failed.status, 'active');
+  assert.equal(failed.retry_reason, 'failed');
+  assert.match(failed.result.content, /保修期/);
+  await events(owner, 3, 409);
+  await run(3, true, 409);
+  await run(5, false, 400);
+  const previous = await events(owner, 5);
+  assert.deepEqual(previous.items.map(item => item.kind), ['failed','start','advance','start','create']);
+  assert.ok(previous.items[0].duration_ms >= 0);
+  assert.equal(previous.items[0].actor, null);
+  assert.equal(previous.items[1].actor, '协作者');
+  const done = await run(5, true);
+  assert.equal(done.version, 7);
+  assert.equal(calls.length, 2);
+  assert.equal((await detail(editor)).messages.length, 3);
+  const history = await events(editor, 7);
+  assert.deepEqual(history.items.map(e => e.version), [7,6,5,4,3,2,1]);
+  assert.equal(history.items[0].kind, 'ready');
+  assert.equal(history.partial, false);
+  assert.equal(history.next, null);
+  assert.doesNotMatch(JSON.stringify(history), /外部答复内容|开票|保修|未提供引用|run_id|message_id|actor_id/);
+  assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM chat_task_events WHERE task_id=?').all(task.id)), /开票|保修|未提供引用/);
+  await request(owner, 'PUT', url, { version: 7, action: 'return', note: '补充规则' });
+  await request(owner, 'PUT', '/resources/' + kb.id + '/members/' + editor.id, { version: 0, access: 'none' });
+  const after = await events(editor, 8);
+  assert.deepEqual(after.items[0], { version: 8, restricted: true });
+  assert.deepEqual(after.items[1], { version: 7, restricted: true });
+  assert.equal((await events(owner, 8)).items[0].kind, 'return');
+});
+
+test('历史记录核对群成员、消息来源和版本，支持分页，老任务不补造时间', async t => {
+  const { start, owner, editor, chat, request, root, message, agent, kb, detail, account, db } =
+    await group(t, 'history');
+  const outside = account('outside-history@example.test', '群外用户', owner.tenant_id);
+  await request(owner, 'POST', root + '/members', { user_id: outside.id, role: 'admin' });
+  await message(owner, { content: '请核实保修', version: 1, q: '保修', agent_id: agent.id });
+  const source_id = (await detail(owner)).messages.at(-1).id;
+  const task = await start(owner, { source_id });
+  const url = chat + '/tasks/' + task.id;
+  const events = (actor, query, status) => request(actor, 'GET', url + '/history?' + query, undefined, status);
+  await events(outside, 'version=1', 403);
+  await events(editor, 'version=1&before=4', 400);
+  for (let i = 1; i <= 21; i++) await request(owner, 'PUT', url, { action: 'assign', version: i, assignee_id: editor.id });
+  const page = await events(editor, 'version=22');
+  assert.equal(page.items.length, 20);
+  assert.equal(page.next, 3);
+  const last = await events(editor, 'version=22&before=' + page.next);
+  assert.deepEqual(last.items.map(e => e.version), [2,1]);
+  assert.equal(last.partial, false);
+  db.prepare('DELETE FROM chat_task_events WHERE task_id=? AND version=1').run(task.id);
+  assert.equal((await events(editor, 'version=22&before=3')).partial, true);
+  await request(owner, 'PUT', '/resources/' + kb.id + '/members/' + editor.id, { version: 0, access: 'none' });
+  await events(editor, 'version=22', 403);
+});
+
+test('人工停止和服务重启均写入一步失败记录，不回放请求', async t => {
+  const { interruptRuns } = await import('../server/recovery.js');
+  const gates = [Promise.withResolvers(), Promise.withResolvers()];
+  const pending = [Promise.withResolvers(), Promise.withResolvers()];
+  t.after(() => gates.forEach(gate => gate.resolve()));
+  const { start, owner, editor, chat, root, request, detail, plan, calls, db } =
+    await group(t, 'stop-record', async (_, attempt) => {
+      pending[attempt - 1].resolve();
+      await gates[attempt - 1].promise;
+      return '应丢弃的回复 [1]';
+    });
+  const task = await start(owner, { steps: [plan[1]] });
+  const url = chat + '/tasks/' + task.id;
+  for (const [i, reason] of ['stopped','interrupted'].entries()) {
+    const version = 1 + i * 2;
+    const result = request(editor, 'POST', url + '/run', { version, confirm_model: true }, 409);
+    await Promise.race([result.then(() => assert.fail('未收到模型请求')), pending[i].promise]);
+    const activity = await request(editor, 'GET', root + '/agent-activity');
+    if (i === 0) await request(editor, 'POST', root + '/agent-activity/' + activity.runs[0].id + '/stop');
+    else interruptRuns(db);
+    gates[i].resolve();
+    await result;
+    const room = await detail(owner);
+    assert.equal(room.tasks[0].retry_reason, reason);
+    assert.equal(room.tasks[0].step, 0);
+    assert.equal(room.messages.length, 1);
+    const page = await request(owner, 'GET', url + '/history?version=' + (version + 2));
+    assert.equal(page.items[0].reason, reason);
+    assert.equal(page.items.filter(row => row.kind === 'failed').length, i + 1);
+    assert.equal(calls.length, i + 1);
+  }
+});

@@ -376,7 +376,7 @@ export function TaskInbox({ base, me, spaceId, openArtifact, notify, close, upda
   }, [selected, pages.length, state.path, state.status, path, notify]);
   const back = initialTask ? close : () => select(null);
   const backLabel = initialTask ? '返回工作台' : '返回我的待办';
-  if (selected && data) return <ChatTasks room={data} taskId={selected.id} refresh={updated}
+  if (selected && data) return <ChatTasks room={data} taskId={selected.id} refresh={() => { state.refresh(); updated(); }}
     {...{ path, me, spaceId, openArtifact, back, backLabel, close }} />;
   return <Modal title="我的待办" wide onClose={close}>
     <div className="task-board stack">

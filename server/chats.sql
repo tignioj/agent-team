@@ -102,6 +102,31 @@ CREATE INDEX IF NOT EXISTS open_tasks_by_room ON chat_tasks(chat_id,status,assig
   WHERE status IN ('open','active','review');
 CREATE INDEX IF NOT EXISTS tasks_running ON chat_tasks(running_id) WHERE running_id IS NOT NULL;
 
+-- One event per committed task version. The referenced message is an access
+-- guard, never a second copy of the question, answer, plan or review note.
+CREATE TABLE IF NOT EXISTS chat_task_events (
+  task_id TEXT NOT NULL REFERENCES chat_tasks(id),
+  version INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('create','assign','replan','start','advance','ready','failed','submit','return','approve','cancel')),
+  step INTEGER NOT NULL CHECK(step BETWEEN 0 AND 4),
+  planned INTEGER NOT NULL CHECK(planned BETWEEN 0 AND 4),
+  message_id INTEGER NOT NULL REFERENCES chat_messages(id),
+  actor_id TEXT REFERENCES users(id),
+  run_id TEXT REFERENCES agent_runs(id),
+  at_ms INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER)),
+  PRIMARY KEY(task_id, version)
+) STRICT;
+
+-- A failed model request, a manual stop and a process restart all release a
+-- running step via chat_task_failed. Record that transition in the same write.
+CREATE TRIGGER IF NOT EXISTS chat_task_failure_history AFTER UPDATE OF running_id ON chat_tasks
+WHEN OLD.running_id IS NOT NULL AND NEW.running_id IS NULL AND NEW.step=OLD.step
+  AND NEW.status IN ('open','active')
+BEGIN
+  INSERT INTO chat_task_events(task_id,version,kind,step,planned,message_id,run_id)
+    VALUES(NEW.id,NEW.version,'failed',NEW.step,json_array_length(NEW.steps),NEW.latest_id,OLD.running_id);
+END;
+
 -- Stop, restart, timeout and upstream errors all return the step to the
 -- assignee. Failed steps are never replayed automatically.
 CREATE TRIGGER IF NOT EXISTS chat_task_failed AFTER UPDATE OF status ON agent_runs

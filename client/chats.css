@@ -84,6 +84,15 @@
 .task-step { display: flex; align-items: baseline; gap: 12px; }
 .task-step > :first-child { color: var(--accent); }
 .task-step p { margin: 3px 0 0; font-size: 13px; }
+.task-events { margin: 12px 3px; padding: 0 0 0 17px; border-left: 1px solid var(--line); list-style: none; }
+.task-events li { position: relative; font-size: 13px; }
+.task-events li + li { margin-top: 13px; }
+.task-events li::before {
+  content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
+  position: absolute; top: .48em; left: -21px;
+}
+.task-events li.failed::before { background: #c35445; }
+.task-events .muted { margin-top: 2px; font-size: 12px; }
 @media (max-width: 600px) {
   .chat-room header .btn.small { padding: 6px 8px; }
   .chat-room header > .row { gap: 5px; }

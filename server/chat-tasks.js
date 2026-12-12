@@ -1,4 +1,4 @@
-import { audit, checkVersion, db, fail, id, requiredText, route, withSession } from './core.js';
+import { checkVersion, db, fail, id, requiredText, route, withSession } from './core.js';
 import { requireResource, visibleResources } from './resource-access.js';
 import { agentConfig, executionScope } from './agent-config.js';
 import { runAgent } from './agents.js';
@@ -9,13 +9,7 @@ import { captureInputs } from './evidence.js';
 import { createArtifact } from './artifacts.js';
 import { indexStatus } from './document-access.js';
 import { indexWarning } from '../shared/evidence.ts';
-
-function event(req, key, action) {
-  const labels = { submit: '提交核实结果', approve: '验收通过', return: '退回重做',
-    assign: '调整分工', replan: '重新编排', cancel: '取消任务' };
-  db.prepare("UPDATE chats SET updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").run(req.params.chatId);
-  audit(req, 'chat.task', { space_id: req.params.spaceId, target_id: key, detail: labels[action] ?? action });
-}
+import { taskEvent, taskHistory } from './task-history.js';
 
 function assignee(req, key) {
   if (!members(req.params.spaceId, req.params.chatId).some(m => m.id === key && m.role !== 'viewer')) {
@@ -60,7 +54,7 @@ function create(req) {
   db.prepare(`INSERT INTO chat_tasks (id,tenant_id,space_id,chat_id,title,creator_id,assignee_id,reviewer_id,steps,source_id,latest_id)
     VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(key, user.tenant_id, path.space_id, chat.id, title, user.id, assigned, reviewer,
     JSON.stringify(steps), body.source_id, body.source_id);
-  event(req, key, '创建并指派');
+  taskEvent(req, key, 'create');
   return { id: key, version: 1 };
 }
 
@@ -72,8 +66,12 @@ function rights(chat, user, task) {
 
 export function taskList(req, chat, agents, reader) {
   const delivery = deliveryFor(req);
-  const rows = db.prepare(`SELECT * FROM chat_tasks WHERE chat_id=? ORDER BY
-    status IN ('done','cancelled'), updated_at DESC, rowid DESC LIMIT 80`).all(chat.id);
+  const rows = db.prepare(`SELECT t.*,
+      (SELECT CASE WHEN r.interrupted THEN 'interrupted' WHEN r.stopped_by IS NOT NULL THEN 'stopped' ELSE 'failed' END
+       FROM chat_task_events e JOIN agent_runs r ON r.id=e.run_id
+       WHERE e.task_id=t.id AND e.version=t.version AND e.kind='failed') AS retry_reason
+    FROM chat_tasks t WHERE t.chat_id=? ORDER BY
+    t.status IN ('done','cancelled'), t.updated_at DESC, t.rowid DESC LIMIT 80`).all(chat.id);
   return rows.map(task => {
     const { id, status, step, title, creator_id, assignee_id, reviewer_id, version, updated_at } = task;
     const note = task.note_source_id && reader.get(task.note_source_id).message.restricted ? '验收意见不可见' : task.note;
@@ -95,6 +93,7 @@ export function taskList(req, chat, agents, reader) {
     const output = task.artifact_id && visibleResources(req.user, space(req), task.artifact_id)?.[0];
     return { id, status, step, title, creator_id, assignee_id, reviewer_id, note, version, updated_at, steps,
       ...access, ...(problem && { assignment_issue: problem }),
+      ...(task.retry_reason && { retry_reason: task.retry_reason }),
       source: { id: source.id, content: source.content.slice(0, 280).toWellFormed() },
       result: latest.id === source.id ? null : { ...latest, content: latest.content.slice(0, 4000).toWellFormed(), truncated: latest.content.length > 4000 },
       artifact: output ? { id: output.id, name: output.name } : null };
@@ -196,7 +195,7 @@ function update(req) {
   db.prepare(`UPDATE chat_tasks SET status=?, step=?,latest_id=?,assignee_id=?,reviewer_id=?,note=?,note_source_id=?,steps=?,artifact_id=?,
     version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
     .run(status, step, latest_id, assignee_id, reviewer_id, note, note_source_id, JSON.stringify(plan), artifact?.id ?? null, task.id);
-  event(req, task.id, action);
+  taskEvent(req, task.id, action, null, ['return', 'replan'].includes(action) ? task.latest_id : null);
   return { id: task.id, version: task.version + 1, status, artifact };
 }
 
@@ -232,7 +231,7 @@ async function advance(req, res) {
       running = runId;
       db.prepare("UPDATE chat_tasks SET status='running',running_id=?,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?")
         .run(runId, task.id);
-      event(req, task.id, '执行步骤 ' + (task.step + 1));
+      taskEvent(req, task.id, 'start', runId);
     },
     finish({ id, answer, references, warnings }) {
       if (!references.length || warnings.length) fail(409, '证据不足或索引不完整，本步骤未推进。请核实资料和检索词');
@@ -243,7 +242,7 @@ async function advance(req, res) {
       deliveryFor(req).ensure({ ...task, status, latest_id: reply.id, step: task.step + 1 }, steps);
       db.prepare(`UPDATE chat_tasks SET status=?,step=step+1,latest_id=?,running_id=NULL,version=version+1,
         updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(status, reply.id, task.id);
-      event(req, task.id, status === 'review' ? '提交验收' : '步骤完成');
+      taskEvent(req, task.id, status === 'review' ? 'ready' : 'advance', id);
     },
   });
   res.json({ id: task.id, run_id: result.id, version: task.version + 2 });
@@ -252,6 +251,7 @@ async function advance(req, res) {
 export function registerTasks(app, root) {
   const path = root + '/:chatId/tasks';
   app.post(path, route(create));
+  app.get(path + '/:taskId/history', route(taskHistory));
   app.put(path + '/:taskId', route(update));
   app.get(path + '/:taskId/result', route(req => {
     const chat = chatFor(req);

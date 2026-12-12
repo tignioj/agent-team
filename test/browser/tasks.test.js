@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { button, fixture } from './fixture.js';
+import { modelWorkspace } from './model.js';
 
 test('手机跨群待办可以直接提交和验收，保留当前群未发送的草稿', { timeout: 40000 }, async t => {
   const { owner, admin, post, a, b, root, api } = await fixture(t);
@@ -145,4 +146,52 @@ test('群主分派前看到权限问题，表单保留输入，后续撤权可�
   await button(dialog, '重置进度并保存').click();
   await dialog.getByText(/人工核实/).waitFor();
   assert.equal(await dialog.getByText(/需检查分工/).count(), 0);
+});
+
+test('工作台执行失败后刷新版本并重新确认，服务已成功但响应丢失时不会重复执行', { timeout: 35000 }, async t => {
+  const { owner, admin, a, b, root, post, api, local, kb, base, calls } =
+    await modelWorkspace(t, (_, attempt) => attempt === 1 ? null : '保修期两年 [1]');
+  const agent = await post(owner, '/resources', { ...local, name: '复核助手', content: '', kind: 'agent',
+    agent: { engine: 'model', sources: [{ id: kb.id, version: 2 }] } });
+  const chat = await post(owner, root + '/chats', { name: '复核群', member_ids: [a.id], agent_ids: [agent.id] });
+  const path = root + '/chats/' + chat.id;
+  const message = await post(owner, path + '/messages', { content: '核对售后条款' });
+  const task = await post(owner, path + '/tasks', { title: '客户保修答复', chat_version: 1, source_id: message.id,
+    assignee_id: a.id, reviewer_id: b.id, steps: [{ agent_id: agent.id, version: 1, task: '复核时限', q: '保修' }] });
+  await admin.goto(base);
+  await button(admin, '工作台').click();
+  await admin.getByRole('region', { name: '我的待办' }).getByText('客户保修答复').click();
+  const dialog = admin.getByRole('dialog');
+  await button(dialog, '运行第 1 步').click();
+  const confirm = dialog.getByLabel(/同意将原消息/);
+  await confirm.check();
+  await button(dialog, '执行本步骤').click();
+  await dialog.getByText(/模型调用失败/).waitFor();
+  await dialog.getByText(/进度已保留/).waitFor();
+  await button(dialog, '查看执行记录').click();
+  await dialog.getByText('第 1 步执行失败', { exact: true }).waitFor();
+  assert.equal(await dialog.locator('.task-events li').count(), 3);
+  if (process.env.BROWSER_SCREENS) await admin.screenshot({ path: 'output/playwright/task-retry.png' });
+  await button(dialog, '重试第 1 步').click();
+  assert.equal(await confirm.isChecked(), false);
+  await button(dialog, '确认重试').click();
+  assert.equal(calls.length, 1);
+  const requests = [];
+  await admin.route('**/tasks/' + task.id + '/run', async route => {
+    requests.push(route.request().postDataJSON());
+    await route.fetch();
+    await route.abort('failed');
+  }, { times: 1 });
+  await confirm.check();
+  await button(dialog, '确认重试').click();
+  await dialog.getByText(/该步骤已有结果/).waitFor();
+  assert.equal(requests[0].version, 3);
+  assert.equal(requests[0].confirm_model, true);
+  assert.equal(await button(dialog, '重试第 1 步').count(), 0);
+  await button(dialog, '查看执行记录').click();
+  await dialog.getByText(/第 1 步完成，送交验收/).waitFor();
+  const room = await api(owner, 'GET', path);
+  assert.equal(calls.length, 2);
+  assert.equal(room.tasks[0].status, 'review');
+  assert.equal(room.messages.length, 2);
 });
