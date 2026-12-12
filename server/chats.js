@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { audit, checkVersion, db, fail, id, requiredText, route, withSession } from './core.js';
 import { requireResource, visibleResources } from './resource-access.js';
 import { agentConfig, agentDetails } from './agent-config.js';
@@ -42,6 +43,13 @@ function validateIds(ids, choices) {
   if (ids.some(key => !allowed.has(key))) fail(403, '只能选择本空间的有效成员和可见 Agent');
 }
 
+// A manager sees only part of the roster. Restoring an Agent grant or
+// reactivating a member can change that subset without editing the chat.
+function rosterVersion(chat, participants, agentIds) {
+  return createHash('sha256').update(JSON.stringify([chat.id, chat.version,
+    participants.map(m => m.id).sort(), agentIds.sort()])).digest('hex');
+}
+
 function save(req) {
   const { user, body, params: { spaceId } } = req;
   const current = req.params.chatId && chatFor(req);
@@ -52,6 +60,14 @@ function save(req) {
   }
   const name = requiredText(body.name, '群聊名称');
   const available = options(req);
+  if (current && body.roster_version !== undefined) {
+    const visible = new Set(available.agents.map(a => a.id));
+    const agentIds = db.prepare('SELECT agent_id FROM chat_agents WHERE chat_id=?').all(current.id)
+      .map(row => row.agent_id).filter(key => visible.has(key));
+    if (body.roster_version !== rosterVersion(current, members(spaceId, current.id), agentIds)) {
+      fail(409, '群设置或可见名单已变化，请核对后再保存');
+    }
+  }
   const { member_ids = [], agent_ids = [] } = body;
   validateIds(member_ids, available.members);
   validateIds(agent_ids, available.agents);
@@ -137,6 +153,7 @@ function detail(req) {
       denied_ids: chat.can_set_access ? participants.filter(m => m.role !== 'owner' && deniedIds.has(m.id)).map(m => m.id) : [] });
   }
   const reader = messagesFor(req, visible);
+  if (chat.can_manage) chat.roster_version = rosterVersion(chat, participants, agents.map(a => a.id));
   return { ...chat, members: participants, agents, tasks: taskList(req, chat, agents, reader), ...history(req, reader) };
 }
 

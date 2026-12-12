@@ -192,3 +192,27 @@ test('历史消息中的共享资料随原文范围变化立即隐藏，无权�
     assert.doesNotMatch(JSON.stringify(messages), /购买凭证/);
   }
 });
+
+test('名单标记只覆盖可见项，隐藏期间可改名，成员恢复可见后旧名单失效', async t => {
+  const { db, call, owner, editor, viewer, chat, group, agent, second, detail } = await fixture(t, 'roster-version');
+  await call(owner.cookie, 'PUT', chat + '/leader', { user_id: editor.id, version: 1 });
+  const acl = '/resources/' + agent.id + '/members/' + editor.id;
+  await call(owner.cookie, 'PUT', acl, { version: 0, access: 'none' });
+  const visible = await detail(editor);
+  assert.equal((await detail(viewer)).roster_version, undefined);
+  assert.match(visible.roster_version, /^[a-f0-9]{64}$/);
+  assert.ok(!JSON.stringify(visible).includes(agent.id));
+  const submitted = { ...group, version: visible.version, roster_version: visible.roster_version,
+    member_ids: [owner.id, editor.id, viewer.id], name: '新群名', agent_ids: [second.id] };
+  await call(editor.cookie, 'PUT', chat, submitted);
+  assert.equal((await detail(owner)).agents.length, 2);
+  db.prepare('UPDATE users SET active=0 WHERE id=?').run(viewer.id);
+  const inactive = await detail(editor);
+  db.prepare('UPDATE users SET active=1 WHERE id=?').run(viewer.id);
+  const restored = await detail(editor);
+  assert.equal(restored.version, inactive.version);
+  assert.notEqual(restored.roster_version, inactive.roster_version);
+  await call(editor.cookie, 'PUT', chat, { ...submitted, member_ids: [owner.id, editor.id],
+    version: inactive.version, roster_version: inactive.roster_version }, 409);
+  assert.equal((await detail(owner)).members.length, 3);
+});

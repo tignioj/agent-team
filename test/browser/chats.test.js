@@ -128,3 +128,67 @@ test('群内调用授权撤销后取消模型与引用确认，同一版本恢�
   assert.equal(calls.length, 1);
   assert.doesNotMatch(JSON.stringify(calls), /仅用作群内引用/);
 });
+
+test('群主改名时恢复可见的 Agent 不会被旧名单移除，重新核对后保留名称草稿', { timeout: 30000 }, async t => {
+  const { owner, admin, root, a, b, api, post, local, kb } = await fixture(t);
+  const agent = await post(owner, '/resources', { ...local, name: '已入群助手', content: '', kind: 'agent',
+    agent: { sources: [{ id: kb.id, version: 2 }] } });
+  const room = await post(admin, root + '/chats', { name: '协作群', member_ids: [b.id], agent_ids: [agent.id] });
+  const path = root + '/chats/' + room.id;
+  const acl = '/resources/' + agent.id + '/members/' + a.id;
+  await api(owner, 'PUT', acl, { version: 0, access: 'none' });
+  await admin.clock.install();
+  await admin.goto('/');
+  await button(admin, '群聊').click();
+  await button(admin, '成员与权限').click();
+  await button(admin, '编辑群聊').click();
+  const dialog = admin.getByRole('dialog');
+  const name = dialog.getByLabel('群聊名称');
+  await name.fill('改名后的协作群');
+  assert.equal(await dialog.getByText(/已入群助手/).count(), 0);
+  await api(owner, 'PUT', acl, { version: 1, access: 'inherit' });
+  const first = admin.waitForResponse(r => r.url().endsWith(path) && r.request().method() === 'PUT');
+  await button(dialog, '保存更改').click();
+  assert.equal((await first).status(), 409);
+  const original = await api(owner, 'GET', path);
+  assert.equal(original.agents[0].id, agent.id);
+  assert.equal(original.version, 1);
+  await dialog.getByText(/群设置或可见名单已变化/).first().waitFor();
+  assert.equal(await button(dialog, '保存更改').isDisabled(), true);
+  await button(dialog, '重新载入名单').click();
+  const offered = dialog.getByRole('checkbox', { name: /已入群助手/ });
+  await offered.waitFor();
+  assert.equal(await offered.isChecked(), true);
+  assert.equal(await name.inputValue(), '改名后的协作群');
+  await button(dialog, '保存更改').click();
+  await admin.getByRole('heading', { name: '改名后的协作群' }).waitFor();
+  const saved = await api(owner, 'GET', path);
+  assert.equal(saved.agents[0].id, agent.id);
+  assert.equal(saved.version, 2);
+});
+
+test('创建群聊时已选成员离开空间，明确移除失效选择后才可提交', { timeout: 25000 }, async t => {
+  const { owner, root, a, api } = await fixture(t);
+  await owner.goto('/');
+  await button(owner, '群聊').click();
+  await button(owner, '新建群聊').click();
+  const dialog = owner.getByRole('dialog');
+  const name = dialog.getByLabel('群聊名称');
+  await name.fill('待核对群聊');
+  const selected = dialog.getByRole('checkbox', { name: /管理员甲/ });
+  await selected.check();
+  const member = (await api(owner, 'GET', root + '/members')).members.find(m => m.user_id === a.id);
+  await api(owner, 'DELETE', root + '/members/' + a.id, { version: member.version });
+  await owner.evaluate(() => window.dispatchEvent(new Event('focus')));
+  const clear = button(dialog, '移除失效选择');
+  await clear.waitFor();
+  assert.equal(await selected.count(), 0);
+  const save = button(dialog, '创建群聊');
+  assert.equal(await save.isDisabled(), true);
+  await clear.click();
+  assert.equal(await name.inputValue(), '待核对群聊');
+  await save.click();
+  await owner.getByRole('heading', { name: '待核对群聊' }).waitFor();
+  const rooms = await api(owner, 'GET', root + '/chats');
+  assert.equal(rooms[0].member_count, 1);
+});

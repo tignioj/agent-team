@@ -21,15 +21,34 @@ function Loading({ state }) {
   </div> : <p className="list-item muted" role="status">正在加载…</p>;
 }
 
-function ChatEditor({ base, room, me, close, saved }) {
-  const options = useChatData(base + '/options');
+function ChatEditor(props) {
+  const { room, close } = props;
+  const [roster, setRoster] = useState(room?.roster_version);
+  const [name, setName] = useState(null);
+  const changed = roster !== room?.roster_version;
+  useLayoutEffect(() => { if (changed) setRoster(null); }, [changed]);
+  return <Modal wide title={room ? '编辑群聊' : '新建群聊'} onClose={close}>
+    {changed ? <Form disabled onCancel={close} submitLabel="保存更改">
+      <p role="alert" className="error">群设置或可见名单已变化。当前群名为「{room.name}」。重新载入会保留输入的群名，并重置成员和 Agent 选择。</p>
+      <button type="button" className="btn" onClick={() => setRoster(room.roster_version)}>重新载入名单</button>
+    </Form> : <ChatRoster {...props} name={name ?? room?.name ?? ''} setName={setName} />}
+  </Modal>;
+}
+
+function ChatRoster({ base, room, me, close, saved, name, setName, refresh }) {
+  const options = useChatData(base + '/options', 15000);
   const [members, setMembers] = useState(() => room ? room.members.map(m => m.id) : [me]);
   const [agents, setAgents] = useState(() => room ? room.agents.map(a => a.id) : []);
   const [search, setSearch] = useState('');
-  async function save({ name }) {
-    const body = { name, member_ids: members, agent_ids: agents, version: room?.version };
-    const result = await api(room ? base + '/' + room.id : base, { method: room ? 'PUT' : 'POST', body });
-    saved(result.id);
+  async function save() {
+    const body = { name, member_ids: members, agent_ids: agents, version: room?.version, roster_version: room?.roster_version };
+    try {
+      const result = await api(room ? base + '/' + room.id : base, { method: room ? 'PUT' : 'POST', body });
+      saved(result.id);
+    } catch (err) {
+      if ([403, 409].includes(err.status)) { refresh?.(); options.refresh(); }
+      throw err;
+    }
   }
   function picker(title, items, ids, setIds, isAgent) {
     const matches = items.filter(item => (item.name + ' ' + (item.email || '')).toLowerCase().includes(search.trim().toLowerCase()));
@@ -47,18 +66,28 @@ function ChatEditor({ base, room, me, close, saved }) {
       </div>
     </section>;
   }
-  return <Modal wide title={room ? '编辑群聊' : '新建群聊'} onClose={close}>
-    {!options.data ? <Loading state={options} /> : <Form onSave={save} onCancel={close} submitLabel={room ? '保存更改' : '创建群聊'}>
-      <label className="field">群聊名称<input required autoFocus name="name" defaultValue={room?.name} maxLength={80} placeholder="例如，项目讨论组" /></label>
-      <div className="search chat-search"><Search size={16} /><input aria-label="搜索成员或 Agent" placeholder="搜索空间成员或 Agent"
-        value={search} onChange={e => setSearch(e.target.value)} /></div>
-      <div className="form-grid">
-        {picker('空间成员', options.data.members, members, setMembers, false)}
-        {picker('空间 Agent', options.data.agents, agents, setAgents, true)}
-      </div>
-      <p className="muted small-text">新成员可以查看历史消息。Agent 的调用和回复内容仍受个人权限限制。</p>
-    </Form>}
-  </Modal>;
+  if (!options.data) return <Loading state={options} />;
+  const memberIds = new Set(options.data.members.map(m => m.id));
+  const agentIds = new Set(options.data.agents.map(a => a.id));
+  const missing = members.some(id => !memberIds.has(id)) || agents.some(id => !agentIds.has(id));
+  return <Form onSave={save} onCancel={close} disabled={missing} submitLabel={room ? '保存更改' : '创建群聊'}>
+    <label className="field">群聊名称<input required autoFocus name="name" value={name} onChange={e => setName(e.target.value)}
+      maxLength={80} placeholder="例如，项目讨论组" /></label>
+    {options.error && <Loading state={options} />}
+    {missing && <div role="alert" className="chat-guard">部分已选成员或 Agent 不再可用。
+      <button type="button" className="text-btn" onClick={() => {
+        setMembers(members.filter(id => memberIds.has(id)));
+        setAgents(agents.filter(id => agentIds.has(id)));
+      }}>移除失效选择</button>
+    </div>}
+    <div className="search chat-search"><Search size={16} /><input aria-label="搜索成员或 Agent" placeholder="搜索空间成员或 Agent"
+      value={search} onChange={e => setSearch(e.target.value)} /></div>
+    <div className="form-grid">
+      {picker('空间成员', options.data.members, members, setMembers, false)}
+      {picker('空间 Agent', options.data.agents, agents, setAgents, true)}
+    </div>
+    <p className="muted small-text">新成员可以查看历史消息。Agent 的调用和回复内容仍受个人权限限制。</p>
+  </Form>;
 }
 
 function ChatMembers({ room, path, refresh, edit, close }) {
@@ -310,6 +339,9 @@ function ChatRoom({ base, id, me, spaceId, updated, notify, openArtifact, revisi
   useLayoutEffect(() => {
     if (room && state.path === path && lostQuote && !selection.lost) setSelection({ lost: true });
   }, [room, state.path, path, lostQuote, selection]);
+  useEffect(() => {
+    if (!room || (dialog === 'edit' && !room.can_manage)) setDialog(null);
+  }, [dialog, room]);
   function refresh() {
     state.refresh();
     updated();
@@ -338,8 +370,8 @@ function ChatRoom({ base, id, me, spaceId, updated, notify, openArtifact, revisi
     {dialog?.tasks && <ChatTasks room={room} path={path} spaceId={spaceId} me={me} messageId={dialog.messageId} openArtifact={openArtifact}
       close={() => setDialog(null)} refresh={refresh} />}
     {dialog === 'members' && <ChatMembers room={{ ...room, me }} path={path} refresh={state.refresh}
-      edit={() => setDialog({ room })} close={() => setDialog(null)} />}
-    {dialog?.room && room.can_manage && <ChatEditor base={base} room={dialog.room} me={me}
+      edit={() => setDialog('edit')} close={() => setDialog(null)} />}
+    {dialog === 'edit' && room.can_manage && <ChatEditor base={base} room={room} me={me} refresh={state.refresh}
       close={() => setDialog(null)} saved={() => { setDialog(null); refresh(); notify('群聊已更新'); }} />}
   </section>;
 }
