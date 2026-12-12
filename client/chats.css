@@ -50,6 +50,8 @@
 .chat-guard { padding: 13px; background: var(--bg); border-radius: 8px; }
 .chat-guard p { margin-top: 7px; }
 .chat-guard > label.row, .chat-composer .chat-guard > .row { margin-top: 6px; gap: 9px; flex-wrap: wrap; }
+.chat-guard details { margin: 8px 0; max-height: 20dvh; overflow: auto; overflow-wrap: anywhere; }
+.chat-guard details summary { cursor: pointer; font-weight: 600; }
 @media (max-width: 960px) {
   .chat-board { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: max(570px, calc(100dvh - 210px)); }
   .chat-list { display: none; }

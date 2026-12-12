@@ -49,6 +49,11 @@ test('任务草稿保留版本与验收人，刷新后先确认 Agent 升版和�
   assert.ok(await submit.isDisabled());
   await dialog.getByLabel('验收人').selectOption(b.id);
   assert.equal(await dialog.getByLabel('步骤说明').inputValue(), '列出期限和依据');
+  assert.ok(await submit.isDisabled());
+  await dialog.getByText('查看当前名单（2 人）').click();
+  assert.doesNotMatch(await dialog.locator('.chat-guard[role=alert]').textContent(), /专员丙|third@example/);
+  await button(dialog, '按当前成员继续').click();
+  assert.ok(await submit.isEnabled());
   await submit.click();
   await dialog.getByText('待处理', { exact: true }).waitFor();
   const { tasks } = await api(owner, 'GET', path);
@@ -255,6 +260,7 @@ test('工作台执行失败后刷新版本并重新确认，服务已成功但�
   await button(dialog, '确认重试').click();
   await dialog.getByText(/该步骤已有结果/).waitFor();
   assert.equal(requests[0].version, 3);
+  assert.equal(requests[0].chat_version, 1);
   assert.equal(requests[0].confirm_model, true);
   assert.equal(await button(dialog, '重试第 1 步').count(), 0);
   await button(dialog, '查看执行记录').click();
@@ -372,8 +378,8 @@ test('管理者按试点标签对比三种流程，费用只按本页输入和�
   assert.equal(await button(admin, '试点对比').count(), 0);
 });
 
-test('任务版本未变时撤销群内模型调用，恢复权限也需重开步骤并重新确认', { timeout: 30000 }, async t => {
-  const { owner, admin, a, b, root, post, api, local, kb, base, calls } = await modelWorkspace(t, () => '保修期两年 [1]');
+test('任务版本未变时撤销群内模型调用，恢复权限、改变接收人均须重新确认', { timeout: 30000 }, async t => {
+  const { owner, admin, a, b, root, post, api, local, kb, base, calls, newPage } = await modelWorkspace(t, () => '保修期两年 [1]');
   const agent = await post(owner, '/resources', { ...local, name: '政策问答', content: '', kind: 'agent',
     agent: { engine: 'model', sources: [{ id: kb.id, version: 2 }] } });
   const room = await post(owner, root + '/chats', { name: '政策核实群', member_ids: [a.id], agent_ids: [agent.id] });
@@ -409,6 +415,20 @@ test('任务版本未变时撤销群内模型调用，恢复权限也需重开�
   await button(board, '运行第 1 步').click();
   assert.equal(await confirm.isChecked(), false);
   await run.click();
+  assert.equal(calls.length, 0);
+  await confirm.check();
+  const third = await newPage();
+  const invitation = await post(admin, '/invitations', { email: 'observe@example.test' });
+  const observer = await post(third, '/invitations/accept', { token: invitation.token, name: '观察员', password: 'only-for-test-4321' });
+  await post(owner, root + '/members', { user_id: observer.id, role: 'viewer' });
+  await api(owner, 'PUT', path, { version: 3, name: '政策核实群', member_ids: [a.id, observer.id], agent_ids: [agent.id] });
+  await admin.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await button(board, '按当前成员继续').waitFor();
+  assert.equal(await confirm.isChecked(), false);
+  assert.equal(await confirm.isDisabled(), true);
+  assert.equal(await run.isDisabled(), true);
+  await button(board, '按当前成员继续').click();
+  assert.equal(await confirm.isChecked(), false);
   assert.equal(calls.length, 0);
   await confirm.check();
   await run.click();
@@ -486,4 +506,53 @@ test('试点标签在近期样本外仍可查，选择已知标签按整组计�
   assert.equal(await table.count(), 0);
   await button(dialog, '清除标签筛选').click();
   await count(200);
+});
+
+test('人工提交时群成员变化，保留结果并按当前名单重新确认', { timeout: 25000 }, async t => {
+  const { owner, admin, newPage, root, api, post, a, b } = await fixture(t);
+  const third = await newPage();
+  const invitation = await post(admin, '/invitations', { email: 'staff@example.test' });
+  const person = await post(third, '/invitations/accept', { token: invitation.token, name: '新成员丙', password: 'only-for-test-4321' });
+  await post(owner, root + '/members', { user_id: person.id, role: 'editor' });
+  const roster = { name: '试点确认', member_ids: [a.id], agent_ids: [] };
+  const chat = await post(owner, root + '/chats', roster);
+  const path = root + '/chats/' + chat.id;
+  const message = await post(owner, path + '/messages', { content: '核对期限' });
+  const task = await post(owner, path + '/tasks', { title: '保修年限', chat_version: 1, source_id: message.id,
+    assignee_id: a.id, reviewer_id: b.id, steps: [] });
+  await admin.setViewportSize({ width: 390, height: 844 });
+  await admin.goto('/');
+  await button(admin, '打开导航').click();
+  await button(admin, '群聊').click();
+  await button(admin, '群任务 · 1').click();
+  const dialog = admin.getByRole('dialog');
+  await dialog.getByText('保修年限', { exact: true }).click();
+  await button(dialog, '填写核实结果').click();
+  const note = dialog.getByLabel('核实结果');
+  const submit = button(dialog, '提交验收');
+  await note.fill('原两人组的草稿');
+  const url = path + '/tasks/' + task.id;
+  await admin.route('**/api' + url, async route => {
+    await api(owner, 'PUT', path, { ...roster, version: 1, member_ids: [a.id,person.id] });
+    await route.continue();
+  }, { times: 1 });
+  const denied = admin.waitForResponse(r => r.url().endsWith(url));
+  await submit.click();
+  assert.equal((await denied).status(), 409);
+  await dialog.getByText('查看当前名单（3 人）').click();
+  await dialog.getByText('新成员丙 · staff@example.test').waitFor();
+  assert.equal(await note.inputValue(), '原两人组的草稿');
+  assert.equal(await submit.isDisabled(), true);
+  assert.equal((await api(owner, 'GET', path)).messages.length, 1);
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  if (process.env.BROWSER_SCREENS) await admin.screenshot({ path: 'output/playwright/task-audience.png' });
+  await button(dialog, '按当前成员继续').click();
+  await note.fill('复核后的群内结果');
+  const posted = admin.waitForRequest(r => r.url().endsWith(url));
+  await submit.click();
+  assert.equal((await posted).postDataJSON().chat_version, 2);
+  await dialog.getByText('待验收', { exact: true }).waitFor();
+  const data = await api(owner, 'GET', path);
+  assert.equal(data.messages.length, 2);
+  assert.equal(data.messages.at(-1).content, '复核后的群内结果');
 });

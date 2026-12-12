@@ -1,15 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, ChevronLeft, Play } from 'lucide-react';
 import { api, Confirm, Form, Modal } from './ui.jsx';
 import { Citations, CitedReport } from './Citations.jsx';
 import TaskHistory, { failures } from './TaskHistory.jsx';
 import TaskComparison from './TaskComparison.jsx';
 import TaskPlan, { useTaskDraft } from './TaskPlan.jsx';
+import { useChatAudience } from './chat-audience.js';
 import { isWorking, returnCategories, taskActions, taskStatuses } from '../shared/task-state.ts';
 
 const member = (room, id) => room.members.find(row => row.id === id)?.name ?? '成员已离开';
 
-function TaskAction({ room, task, path, action, me, cancel, saved, source, failed }) {
+function TaskAction({ room, task, path, action, me, cancel, saved, source, failed, refresh }) {
   const active = useRef(true);
   useEffect(() => {
     active.current = true;
@@ -19,6 +20,9 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source, faile
   const [publish, setPublish] = useState(false);
   const [version] = useState(task?.version);
   const [running, setRunning] = useState(false);
+  const [conflict, setConflict] = useState(null);
+  const recipients = useChatAudience(room, action !== 'cancel');
+  useLayoutEffect(() => { if (recipients.changed) setPublish(false); }, [recipients.changed]);
   const step = task?.steps[task.step];
   const allowed = action === 'create' ? room.can_task : taskActions(task, task.steps.length, task).has(action);
   const changed = version !== task?.version ? '任务已有新进度' :
@@ -31,29 +35,46 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source, faile
   const labels = { create: '创建任务', run: task?.retry_reason ? '确认重试' : '执行本步骤', assign: '保存分工', replan: '重置进度并保存',
     submit: '提交验收', approve: '确认通过', return: '退回重做', cancel: '取消任务' };
   async function save({ plan, ...form }) {
-    const body = { ...form, action, ...(plan && { steps: JSON.parse(plan) }) };
+    setConflict(null);
+    const body = { ...form, action, chat_version: room.version, ...(plan && { steps: JSON.parse(plan) }) };
     if (body.return_category === '') delete body.return_category;
-    if (action === 'create') {
-      await api(path + '/tasks', { method: 'POST', body: { ...body, source_id: source.id, chat_version: room.version } });
-    } else {
-      const run = action === 'run';
-      if (run) setRunning(true);
-      try {
+    const run = action === 'run';
+    if (run) setRunning(true);
+    try {
+      if (action === 'create') {
+        await api(path + '/tasks', { method: 'POST', body: { ...body, source_id: source.id } });
+      } else {
         await api(path + '/tasks/' + task.id + (run ? '/run' : ''), { method: run ? 'POST' : 'PUT',
           body: { ...body, version, confirm_model: form.confirm === 'on', confirm_publish: publish } });
-      } catch (error) {
-        if (!run) throw error;
-        // A failed step can advance the task version twice. The HTTP reply
-        // might also be lost after a successful commit. Never replay it.
-        if (active.current) failed(error);
-        return;
       }
+    } catch (error) {
+      if (!run) {
+        if (active.current && [403,409].includes(error.status)) refresh();
+        if (active.current && error.status === 409) {
+          setConflict({ message: error.message, audience: recipients.audience });
+          return;
+        }
+        throw error;
+      }
+      // A failed step can advance the task version twice. The HTTP reply
+      // might also be lost after a successful commit. Never replay it.
+      if (active.current) failed(error);
+      return;
     }
     if (active.current) saved();
   }
-  return <Form onCancel={running ? null : cancel} onSave={save} submitLabel={labels[action]} disabled={!!stale || draft?.blocked}>
+  return <Form onCancel={running ? null : cancel} onSave={save} submitLabel={labels[action]} disabled={!!stale || recipients.changed || draft?.blocked}>
     {stale && <div className="chat-guard" role="alert">
       {stale}，此处不能继续提交。<button type="button" className="text-btn" onClick={cancel}>核对当前任务</button>
+    </div>}
+    {!stale && !recipients.changed && conflict?.audience === recipients.audience &&
+      <p className="error" role="alert">{conflict.message}</p>}
+    {!running && !stale && recipients.changed && <div className="chat-guard small-text" role="alert">
+      群成员已变化，请确认任务内容适合当前成员查看。
+      <details><summary>查看当前名单（{room.members.length} 人）</summary>
+        {room.members.map(person => <p key={person.id}>{person.name} · {person.email}</p>)}
+      </details>
+      <button type="button" className="text-btn" onClick={() => { recipients.accept(); setConflict(null); }}>按当前成员继续</button>
     </div>}
     {action === 'create' && <>
       <blockquote className="chat-quote">{source.content.slice(0, 300)}</blockquote>
@@ -68,7 +89,7 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source, faile
     {action === 'run' && step && <>
       <p>以你的权限调用「{step.name}」完成第 {task.step + 1} 步，结果将发送到群聊。</p>
       {task.retry_reason && <p className="chat-guard">本次重试计入新的运行用量，保留此前已完成的步骤。</p>}
-      {step.engine === 'model' && <label className="row"><input type="checkbox" required name="confirm" disabled={running || !!stale} />
+      {step.engine === 'model' && <label className="row"><input key={room.version} type="checkbox" required name="confirm" disabled={running || !!stale || recipients.changed} />
         同意将原消息、上一步结果、步骤说明及命中资料发送给模型</label>}
     </>}
     {action === 'submit' && <label className="field">核实结果<textarea required name="content" maxLength={4000} rows={4} /></label>}
@@ -83,7 +104,7 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source, faile
     {action === 'approve' && <>
       <label className="field">验收说明（可选）<textarea name="note" maxLength={500} rows={2} /></label>
       {room.can_set_access && task.result?.agent_id && <>
-        <label className="row"><input type="checkbox" checked={publish} onChange={e => setPublish(e.target.checked)} />
+        <label className="row"><input type="checkbox" checked={publish} disabled={recipients.changed} onChange={e => setPublish(e.target.checked)} />
           同时将最终回答保存至空间资源库</label>
         {publish && <><p className="muted">群外具有全部来源权限的空间成员也能查看此报告，请先确认内容适合共享。</p>
           <label className="field">报告名称<input name="name" defaultValue={task.title.slice(0, 80)} maxLength={80} required /></label></>}
@@ -185,7 +206,7 @@ export default function ChatTasks({ room, path, spaceId, messageId, me, close, r
         </>}
         {attempt?.checking ? <div className="row" role="status">正在核对执行进度…
           <button className="text-btn" onClick={refresh}>重新获取进度</button>
-        </div> : action ? <TaskAction key={action} {...{ room, path, task, me, action, cancel, saved, source, failed }} />
+        </div> : action ? <TaskAction key={action} {...{ room, path, task, me, action, cancel, saved, source, failed, refresh }} />
           : task ? <>
             {attempt && (task.step > attempt.step
               ? <p role="status">该步骤已有结果，请按当前进度继续。</p>

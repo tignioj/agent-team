@@ -459,3 +459,29 @@ test('报告必须保留前一步的来源及引用次序，缺少上游依赖�
   await request(owner, 'GET', output, undefined, 403);
   assert.deepEqual((await request(editor, 'GET', '/resources' + here + '&limit=20&q=跨步骤')).items, []);
 });
+
+test('同一任务版本下群成员变化，旧发送范围的执行、人工提交和验收均不生效', async t => {
+  const { owner, editor, viewer, chat, request, start, plan, detail, calls, db } =
+    await group(t, 'task-audience', () => '开票请联系财务 [1]');
+  const manual = await start(owner, { reviewer_id: owner.id });
+  const model = await start(owner, { reviewer_id: owner.id, steps: [plan[1]] });
+  const path = chat + '/tasks/';
+  const account = (version, active) => request(owner, 'PATCH', '/users/' + viewer.id, { version, active });
+  await account(1, false);
+  const send = { action: 'submit', content: '待核实', version: 1 };
+  await request(editor, 'PUT', path + manual.id, { ...send, chat_version: 1 }, 409);
+  await request(editor, 'PUT', path + manual.id, { ...send, chat_version: null }, 409);
+  await request(editor, 'PUT', path + manual.id, { ...send, chat_version: 2 });
+  await account(2, true);
+  const execute = { version: 1, confirm_model: true };
+  await request(editor, 'POST', path + model.id + '/run', { ...execute, chat_version: 2 }, 409);
+  assert.equal(calls.length, 0);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM chat_task_events WHERE task_id=?').get(model.id).n, 1);
+  const review = { action: 'return', note: '请另行核实', version: 2 };
+  await request(owner, 'PUT', path + manual.id, { ...review, chat_version: 2 }, 409);
+  assert.equal((await detail(owner)).tasks.find(row => row.id === manual.id).status, 'review');
+  await request(owner, 'PUT', path + manual.id, { ...review, chat_version: 3 });
+  await request(editor, 'POST', path + model.id + '/run', { ...execute, chat_version: 3 });
+  assert.equal(calls.length, 1);
+  assert.equal((await detail(owner)).messages.length, 3);
+});

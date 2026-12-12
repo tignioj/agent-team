@@ -111,6 +111,9 @@ export function taskList(req, chat, agents, reader) {
 function load(req, version) {
   const chat = chatFor(req);
   space(req, true);
+  if (req.body.chat_version !== undefined && req.body.chat_version !== chat.version) {
+    fail(409, '群设置已变化，请核对当前成员和任务后重试');
+  }
   const task = db.prepare('SELECT * FROM chat_tasks WHERE chat_id=? AND id=?').get(chat.id, req.params.taskId);
   if (!task) fail(404, '群任务不存在');
   checkVersion(task, version);

@@ -4,6 +4,7 @@ import { api, providerName, Avatar, Confirm, Empty, Form, formatTime, Modal, Pag
 import { Citations, CitedReport } from './Citations.jsx';
 import ChatTasks from './ChatTasks.jsx';
 import { useWorkspaceData } from './workspace-data.js';
+import { useChatAudience } from './chat-audience.js';
 import './chats.css';
 
 const preserveDraft = () => true;
@@ -244,16 +245,7 @@ export function ChatComposer({ room, path, sent, hidden, quote, lostQuote, clear
   const scriptOnly = agent?.sources_count === 0;
   const runScript = !!agent?.sandbox && (scriptOnly || sandbox);
   const blocked = target && (!agent?.can_run || (sandbox && !agent?.sandbox) || (scriptOnly && !runScript));
-  // A background poll can advance room.version before the sender sees
-  // the new recipients. Keep the original draft scope until acknowledged.
-  const audience = (room.members ?? []).map(member => member.id).sort().join(',');
-  const [accepted, setAccepted] = useState(audience);
-  const drafting = !!(text || keyword || quote || lostQuote);
-  const changed = drafting && audience !== accepted;
-  useLayoutEffect(() => {
-    if (!drafting) setAccepted(audience);
-    else if (changed) setAccepted(null);
-  }, [audience, changed, drafting]);
+  const { audience, changed, accept } = useChatAudience(room, !!(text || keyword || quote || lostQuote));
   useLayoutEffect(() => {
     setInclude(false);
     setConsent(false);
@@ -302,7 +294,7 @@ export function ChatComposer({ room, path, sent, hidden, quote, lostQuote, clear
       <div className="row">
         <button type="button" className="text-btn" onClick={showMembers}>查看名单</button>
         <button type="button" className="text-btn" disabled={busy}
-          onClick={() => { setAccepted(audience); setError(''); }}>按当前成员继续</button>
+          onClick={() => { accept(); setError(''); }}>按当前成员继续</button>
       </div>
     </div>}
     {(quote || lostQuote) && <div className="row between chat-quote">
