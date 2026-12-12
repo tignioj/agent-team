@@ -1,0 +1,30 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+const run = promisify(execFile);
+async function report(name, args = []) {
+  const result = await run(process.execPath, ['test/drills/' + name + '.js', '--json', ...args], {
+    // Even when the parent environment points elsewhere, the child must
+    // create its own DB, accounts and local upstream on ephemeral ports.
+    env: { DB_PATH: '/dev/null/not-a-database', HOST: 'invalid', AGENT_MODEL_URL: 'invalid' },
+    timeout: 45000,
+  });
+  assert.doesNotMatch(result.stdout, /team_sid|@|https?:|Bearer|\.sqlite/);
+  return JSON.parse(result.stdout);
+}
+
+test('并发演练启动独立服务，验证每类前台请求、后台索引、同步及导出', async () => {
+  const data = await report('concurrent', ['--clients','2','--rounds','2','--documents','4','--imports','2','--exports','2']);
+  for (const phase of [data.baseline, data.loaded]) {
+    assert.equal(phase.count, 20);
+    assert.deepEqual(phase.errors, {});
+    assert.ok(phase.p50_ms <= phase.p95_ms && phase.p95_ms <= phase.p99_ms && phase.p99_ms <= phase.max_ms);
+    for (const name of ['agent','resources','search','write','workbench']) assert.equal(phase.operations[name].count, 4);
+  }
+  assert.equal(data.window.busy + data.window.server_errors, 0);
+  assert.ok(data.jobs.index_drained_ms >= data.jobs.sync_ms);
+  assert.ok(data.jobs.exports_drained_ms >= data.jobs.exports_queued_ms);
+  await assert.rejects(report('concurrent', ['--imports','33']), /--imports/);
+});
