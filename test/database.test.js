@@ -249,3 +249,70 @@ test('校验兼容跨分段的补充字符、历史修订、排队和正常失�
   await cli(path, 'verify', path);
   await cli(path, 'restore', path, path + '.restored');
 });
+
+test('快照核对群任务进度、消息归属和执行记录，兼容没有起始事件的旧任务', async t => {
+  const { path } = await instance(t);
+  const { owner, editor, db, root, agent, request } = await workspace(t, 'snapshot-tasks');
+  const create = name => request(owner, 'POST', root + '/chats', { name, member_ids: [editor.id], agent_ids: [agent.id] });
+  const first = await create('第一群'), second = await create('第二群');
+  const room = root + '/chats/' + first.id;
+  const source = await request(owner, 'POST', room + '/messages', { content: '核实政策' });
+  const other = await request(owner, 'POST', root + '/chats/' + second.id + '/messages', { content: '隔离消息' });
+  const task = await request(owner, 'POST', room + '/tasks', { title: '私有任务标题', chat_version: 1,
+    source_id: source.id, assignee_id: editor.id, reviewer_id: owner.id,
+    steps: [{ agent_id: agent.id, version: 1, task: '私有步骤说明', q: '保修' }] });
+  const endpoint = room + '/tasks/' + task.id;
+  await request(editor, 'POST', endpoint + '/run', { version: 1 });
+  await request(owner, 'PUT', endpoint, { version: 3, action: 'return', note: '重做' });
+  await request(editor, 'POST', endpoint + '/run', { version: 4 });
+  await request(owner, 'PUT', endpoint, { version: 6, action: 'approve', confirm_publish: true, name: '报告' });
+  const good = path + '.tasks';
+  await backup(db, good);
+  const result = await cli(good, 'verify', good);
+  assert.match(result.stdout, /群任务进度/);
+  assert.doesNotMatch(result.stdout, /缺少初始记录/);
+  const copy = async (label, sql, ...args) => {
+    const file = good + '-' + label;
+    await copyFile(good, file);
+    const fixture = new DatabaseSync(file);
+    try {
+      assert.ok(fixture.prepare(sql).run(...args, task.id).changes);
+      assert.equal(fixture.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+      assert.deepEqual(fixture.prepare('PRAGMA foreign_key_check').all(), []);
+    } finally { fixture.close(); }
+    return file;
+  };
+  const damage = [
+    ["UPDATE chat_tasks SET steps='{}' WHERE id=?", /进度或步骤/],
+    ["UPDATE chat_tasks SET steps=json_set(steps,'$[0].version',88) WHERE id=?", /Agent 版本/],
+    ["UPDATE chat_tasks SET source_id=? WHERE id=?", /消息或运行关联/, other.id],
+    ["UPDATE chat_task_events SET message_id=? WHERE version=3 AND task_id=?", /执行记录与消息/, other.id],
+    ["UPDATE chat_task_events SET kind='cancel' WHERE version=7 AND task_id=?", /执行记录与任务进度/],
+    ["DELETE FROM chat_task_events WHERE version=4 AND task_id=?", /执行记录与任务进度/],
+    ["DELETE FROM chat_task_events WHERE version IN (1,4) AND task_id=?", /后续执行记录不连续/],
+  ];
+  for (const [index, [sql, expected, ...params]] of damage.entries()) {
+    const bad = await copy(index, sql, ...params);
+    const before = await readFile(bad);
+    for (const command of [['verify', bad], ['restore', bad, path]]) {
+      await assert.rejects(cli(bad, ...command), error => {
+        assert.match(error.stderr, expected);
+        assert.doesNotMatch(error.stderr, /私有任务标题|私有步骤说明|隔离消息/);
+        return true;
+      });
+    }
+    await assert.rejects(stat(path), { code: 'ENOENT' });
+    assert.deepEqual(await readFile(bad), before);
+  }
+  for (const start of [5,8]) {
+    const legacy = await copy('old' + start, 'DELETE FROM chat_task_events WHERE version<? AND task_id=?', start);
+    const target = legacy + '.out';
+    const restored = await cli(legacy, 'restore', legacy, target);
+    assert.match(restored.stdout, /1 个群任务缺少初始记录/);
+    const live = new DatabaseSync(target, { readOnly: true });
+    try {
+      assert.equal(live.prepare('SELECT count(*) n FROM chat_task_events WHERE task_id=?').get(task.id).n, 8 - start);
+      assert.equal(live.prepare('SELECT status FROM chat_tasks WHERE id=?').get(task.id).status, 'done');
+    } finally { live.close(); }
+  }
+});
