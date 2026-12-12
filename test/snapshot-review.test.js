@@ -85,13 +85,16 @@ test('按完整审计前缀核对停用、授权和内容，不复制明文、�
   assert.equal(summary.details, false);
   assert.equal(summary.additional_events, 6);
   assert.deepEqual(summary.counts, { identities: 1, access: 1, content: 1, execution: 1,
-    external_writes: 0, restored_records: 0, restored_publications: 0 });
+    external_writes: 0, restored_access: 2, restored_records: 0, restored_publications: 0 });
   assert.deepEqual(await review(before, latest, path), { ...summary, details: true });
   const data = await readFile(path, 'utf8');
   assert.equal((await stat(path)).mode & 0o777, 0o600);
   assert.doesNotMatch(JSON.stringify(summary) + data, /detail"|secret|保密|内部来源名|sensitive|@|example|target_name|hash|digest|保修/);
   const records = data.trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(records.map(row => row.action), ['resource.acl','user.disable','resource.create','source.register']);
+  assert.deepEqual(records.filter(row => row.action).map(row => row.action), ['resource.acl','user.disable','resource.create','source.register']);
+  assert.deepEqual(records.filter(row => row.kind === 'restored_access').map(row => [row.access_type,row.target_id,row.change]), [
+    ['account',viewer.id,'disabled'], ['local_rule',editor.id,'denied'],
+  ]);
   assert.deepEqual([records[0].resource_id, records[0].target_id, records[1].target_id], [kb.id, editor.id, viewer.id]);
   await assert.rejects(review(before, latest, path), /已存在/);
   await assert.rejects(review(latest, before), /审计历史/);
@@ -197,4 +200,89 @@ test('核对会重新公开的旧发布，区分已隐藏、未发布、撤回�
   await cli('verify', later);
   await assert.rejects(review(before, later, path + '.bad'), /文档修订历史不一致/);
   await assert.rejects(stat(path + '.bad'), { code: 'ENOENT' });
+});
+
+test('按最终状态核对交接、角色、运行权限和单项收紧，重复启用与已撤销的改动不算遗漏', async t => {
+  const { path } = await instance(t);
+  const { db, owner, editor, viewer, root, request, kb, agent, account } = await workspace(t, 'review-roles');
+  const extra = account('other-member@example.test', '成员姓名', owner.tenant_id);
+  await request(owner, 'POST', root + '/members', { user_id: extra.id, role: 'editor' });
+  const acl = (resource, version, settings) => request(owner, 'PUT', '/resources/' + resource.id + '/members/' + editor.id,
+    { version, access: 'read', ...settings });
+  await acl(kb, 0, { can_read: true });
+  await acl(agent, 0, { can_run: true });
+  const before = path + '.before', latest = path + '.latest';
+  await backup(db, before);
+  await request(owner, 'PATCH', '/users/' + viewer.id, { active: false, version: 1 });
+  await request(owner, 'PATCH', '/users/' + viewer.id, { active: true, version: 2 });
+  await acl(kb, 1, { can_read: false });
+  await acl(agent, 1, { can_run: false });
+  await acl(agent, 2, { can_run: true });
+  const members = root + '/members';
+  for (const { user_id, version, role } of (await request(owner, 'GET', members)).members) {
+    if (user_id === owner.id) continue;
+    if (user_id === extra.id) await request(owner, 'DELETE', members + '/' + user_id, { version });
+    else await request(owner, 'PATCH', members + '/' + user_id, {
+      version, role: user_id === viewer.id ? 'editor' : role, agent_access: 'deny',
+    });
+  }
+  const handoff = await request(owner, 'POST', '/admin-handoffs',
+    { version: 1, to_user_id: editor.id, to_version: 1, reason: '不可导出的交接原因' });
+  await request(editor, 'POST', '/admin-handoffs/' + handoff.id + '/accept', {});
+  await backup(db, latest);
+  assert.equal((await review(before, latest, path)).counts.restored_access, 5);
+  const text = await readFile(path, 'utf8');
+  assert.doesNotMatch(text, /交接原因|成员姓名|@|fixture/);
+  const access = text.trim().split('\n').map(line => JSON.parse(line)).filter(row => row.kind === 'restored_access');
+  assert.deepEqual(access.filter(row => row.access_type === 'account').map(row => [row.change,row.target_id]),
+    [['admin_transferred',owner.id]]);
+  assert.deepEqual(Object.fromEntries(access.filter(row => row.access_type === 'membership')
+    .map(row => [row.target_id,row.change])), { [extra.id]: 'removed', [viewer.id]: 'role_changed', [editor.id]: 'run_changed' });
+  assert.deepEqual(access.filter(row => row.access_type === 'local_rule').map(row => row.resource_id), [kb.id]);
+});
+
+test('共享清单识别更具体的发布覆盖、同授权收紧和空间退出，旧授权本身不必发生编辑', async t => {
+  const { path } = await instance(t);
+  const { db, owner, editor, request, local, kb } = await workspace(t, 'review-override');
+  const hub = await request(owner, 'POST', '/hubs', { ...local, name: '共享测试' });
+  const partner = await request(editor, 'POST', '/spaces', { name: '参与团队' });
+  const join = '/hubs/' + hub.id + '/spaces/' + partner.id;
+  await request(editor, 'POST', join + '/apply');
+  await request(owner, 'POST', join + '/approve', { version: 1 });
+  const publish = (role, can_read) => request(owner, 'POST', '/resources/' + kb.id + '/grants',
+    { shared_id: hub.id, role, access: 'read', resource_version: 2, can_read });
+  const general = await publish('all', true);
+  const specific = await publish('editor', true);
+  const before = path + '.before', latest = path + '.latest';
+  await backup(db, before);
+  const override = await publish('viewer', false);
+  await request(owner, 'PUT', '/grants/' + specific.id, { version: 1, can_search: false });
+  await request(editor, 'POST', join + '/leave', { version: 2 });
+  await backup(db, latest);
+  const result = await review(before, latest, path);
+  assert.equal(result.counts.restored_access, 3);
+  const access = (await readFile(path, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    .filter(row => row.kind === 'restored_access');
+  assert.deepEqual(access.map(row => [row.change,row.grant_id ?? row.space_id,row.override_id]), [
+    ['ended',partner.id,undefined], ['changed',specific.id,undefined], ['override_added',general.id,override.id],
+  ]);
+  assert.equal((await review(latest, latest)).counts.restored_access, 0);
+});
+
+test('核对旧登录方式和单点绑定时只列标识，无审计行时也不会复制凭据', async t => {
+  const { path } = await instance(t);
+  const { db, owner, editor } = await workspace(t, 'review-identity');
+  db.prepare("INSERT INTO oidc_identities(issuer,subject,tenant_id,user_id) VALUES ('https://provider.invalid','private-subject',?,?)")
+    .run(owner.tenant_id,editor.id);
+  const before = path + '.before', later = path + '.later';
+  await backup(db, before);
+  db.prepare("UPDATE users SET password_hash='new-hidden-value' WHERE id=?").run(editor.id);
+  db.prepare("DELETE FROM oidc_identities WHERE user_id=?").run(editor.id);
+  await backup(db, later);
+  const result = await review(before, later, path);
+  assert.equal(result.additional_events, 0);
+  assert.equal(result.counts.restored_access, 2);
+  const raw = await readFile(path, 'utf8');
+  assert.doesNotMatch(raw, /@|provider|private|subject|hidden|fixture|hash|password/);
+  assert.deepEqual(raw.trim().split('\n').map(line => JSON.parse(line).change), ['login_changed','identity_changed']);
 });

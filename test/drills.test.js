@@ -40,6 +40,7 @@ test('双团队恢复演练检查快照后变更、任务中断、外部对账�
   assert.ok(row.service_ready_ms <= row.business_checked_ms && row.business_checked_ms <= row.source_revalidated_ms);
   assert.equal(row.personal_deletions_reapplied, 2);
   assert.equal(row.restrictions_reapplied, 1);
+  assert.deepEqual([row.accounts_disabled, row.local_denials_reapplied], [1, 1]);
   assert.deepEqual([row.missing_markers, row.revocations_reapplied, row.interrupted_steps,
     row.reconciled_writes, row.replayed_requests], [1, 1, 1, 2, 0]);
 });

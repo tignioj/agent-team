@@ -35,7 +35,7 @@ function client(base, email) {
   }
   const post = (path, body, status) => api('POST', path, body, status);
   const get = (path, status) => api('GET', path, undefined, status);
-  return { api, post, get, login: () => post('/login', { email, password }),
+  return { api, post, get, login: status => post('/login', { email, password }, status),
     register: (name, token) => token ? post('/invitations/accept', { name, token, password })
       : post('/register', { tenant: '合成试点', name, email, password }) };
 }

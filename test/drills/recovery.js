@@ -100,6 +100,7 @@ async function personalData({ root, local, here }, editor, path) {
 async function prepare(state) {
   const { owner, invite, local, root, here, resource, connect, idle, start, restart, tenant, origin } = state;
   const editor = await invite(1);
+  const former = await invite(3, 'viewer');
   const source = await connect(credential);
   const sync = version => owner.post(source.endpoint + '/sync', { ...local, version });
   await sync(1);
@@ -109,6 +110,18 @@ async function prepare(state) {
   const doc = await owner.post(library + '/documents', { ...local, version: 1, name: '政策.md', content: '保修期两年。' });
   await until(idle, '准备资料');
   const sharingPlan = await sharing(state, library, doc);
+  async function offboard() {
+    // This account only exists in the disposable fixture. Exercise both
+    // controls separately, including a session issued after the rollback.
+    const search = library + '/documents/search' + here + '&q=保修期';
+    assert.equal((await former.get(search)).results[0].id, doc.id);
+    await owner.api('PUT', library + '/members/' + former.id, { access: 'none', version: 0 });
+    await former.get(search, 403);
+    await owner.api('PATCH', '/users/' + former.id, { active: false, version: 1 });
+    assert.equal((await former.get('/session')).user, null);
+    await former.get(search, 401);
+    await former.login(401);
+  }
   const config = { AGENT_MODEL_TENANT_ID: tenant.id, AGENT_MODEL_NAME: 'local-fixture', AGENT_MODEL_URL: origin + '/model',
     AGENT_TOOLS: JSON.stringify([{ ...local, tenant_id: tenant.id, kind: 'api', mode: 'write', id: 'ticket',
       name: '合成工单', url: origin + '/write', parameters: [{ name: 'title', type: 'text' }] }]) };
@@ -145,19 +158,20 @@ async function prepare(state) {
   const imported = '/resources/' + source.kb.id + '/documents/search' + here + '&q=上游专属条款';
   assert.equal((await owner.get(imported)).results.length, 1);
   return { editor, source, sync, doc, sharingPlan, library, job, report, room, taskPath, tools,
-    decision, write, pending, denied, imported, submit, personal };
+    decision, write, pending, denied, imported, submit, personal, former, offboard };
 }
 
 async function verifyBusiness(state, plan, marker, lateWrite) {
   const { owner, root, here, local, health } = state;
   const { editor, doc, library, report, taskPath, room, tools, decision, write, pending, denied, job, sharingPlan } = plan;
-  for (const user of [owner, editor, sharingPlan.partner]) {
+  for (const user of [owner, editor, sharingPlan.partner, plan.former]) {
     assert.equal((await user.get('/session')).user, null);
     const session = await user.login();
     assert.equal(session.id, user.id);
   }
   // A later revocation is absent from a point-in-time backup. Reapply it
   // inside the isolated drill before considering the instance usable.
+  await plan.offboard();
   await sharingPlan.check();
   await sharingPlan.restrict();
   await sharingPlan.revoke();
@@ -226,6 +240,7 @@ async function run(state) {
   assert.equal(snapshot.includes(credential), false);
   assert.equal((await stat(backup)).mode & 0o777, 0o600);
   const marker = await resource('file', '备份后新建的标记');
+  await plan.offboard();
   await plan.sharingPlan.restrict();
   await plan.sharingPlan.revoke();
   await plan.personal.erase();
@@ -247,6 +262,13 @@ async function run(state) {
   const rows = (await readFile(details, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.ok(rows.some(row => row.action === 'grant.revoke' && row.target_id === plan.sharingPlan.grant.id));
   assert.ok(rows.some(row => row.action === 'resource.create' && row.resource_id === marker.id));
+  const access = rows.filter(row => row.kind === 'restored_access');
+  assert.deepEqual(access.map(row => [row.access_type, row.change, row.target_id ?? row.grant_id]), [
+    ['account','disabled',plan.former.id],
+    ['local_rule','denied',plan.former.id],
+    ['grant','revoked',plan.sharingPlan.grant.id],
+  ]);
+  assert.equal('/resources/' + access[1].resource_id, plan.library);
   const exposed = rows.filter(row => row.kind === 'restored_publications');
   assert.equal(exposed.length, 1);
   assert.deepEqual([exposed[0].grant_id, exposed[0].target_id, exposed[0].resource_version, exposed[0].restricted_at_version],
@@ -272,6 +294,7 @@ async function run(state) {
   return { node: process.version, snapshot_bytes: snapshot.length, backup_ms, verify_ms, after_backup_ms, backup_start_to_crash_ms,
     restore_ms, verify_restored_ms, service_ready_ms, review_ms, business_checked_ms, source_revalidated_ms: ms(crash),
     missing_markers: 1, revocations_reapplied: 1, restrictions_reapplied: exposed.length, personal_deletions_reapplied: personal.length,
+    accounts_disabled: 1, local_denials_reapplied: 1,
     interrupted_steps: 1, reconciled_writes: writes.length,
     replayed_requests: calls.model + calls.writes.length - 3 };
 }
