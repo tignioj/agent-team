@@ -3,6 +3,7 @@ import { requireResource } from './resource-access.js';
 import { syncDocuments } from './knowledge.js';
 import { fetchSnapshot } from './source-client.js';
 import { resolveSource } from './source-catalog.js';
+import { intervalGap } from '../shared/source-status.ts';
 
 const minute = 60_000;
 const capacity = 4;
@@ -25,7 +26,7 @@ export function schedule(req, state) {
   const source = configuredSource(state);
   const { minutes } = req.body;
   if (!Number.isSafeInteger(minutes) || minutes < 5 || minutes > 10080) fail(400, '同步间隔须为 5 至 10080 分钟的整数');
-  if (minutes >= source.ttl && req.body.confirm_gap !== true) {
+  if (intervalGap(minutes, source.ttl) && req.body.confirm_gap !== true) {
     fail(400, '同步间隔达到或超过来源有效期，请缩短间隔或确认接受访问中断');
   }
   const count = db.prepare(`SELECT count(*) AS n FROM source_schedules s

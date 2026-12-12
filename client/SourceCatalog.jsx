@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BookPlus, KeyRound, Plug, Plus, Server } from 'lucide-react';
 import { api, Confirm, Form, Modal, PageHeader } from './ui.jsx';
 
@@ -64,6 +64,11 @@ export default function SourceCatalog({ url, sources, libraries, connections, ad
   const [modal, setModal] = useState(null);
   const close = () => setModal(null);
   const source = modal?.source;
+  useEffect(() => {
+    if (!source) return;
+    const current = sources.find(item => item.id === source.id);
+    if (!current || current.version !== source.version || current.in_use !== source.in_use) setModal(null);
+  }, [source, sources]);
   const bound = new Set(connections.map(c => c.source_key + '/' + c.resource_id));
   async function change(method, token) {
     await api(url + '/' + source.id, { method, body: { version: source.version, token } });

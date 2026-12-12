@@ -8,11 +8,8 @@ import { TaskInbox } from './Chats.jsx';
 import { useWorkspaceData, useWorkspacePage } from './workspace-data.js';
 import AgentUpdates from './AgentUpdates.jsx';
 import WorkPage from './WorkPage.jsx';
+import { sourceStates } from '../shared/source-status.ts';
 import './workbench.css';
-
-const sourceState = {
-  new: '等待首次同步', credentials: '请核对来源与凭据', failed: '定时同步失败', expired: '快照已失效', gap: '快照可能在下次同步前过期',
-};
 
 function Panel({ title, icon: Icon, action, children }) {
   return <section className="panel work-panel" aria-label={title}>
@@ -38,7 +35,7 @@ function Notification({ item, navigate, select }) {
     detail={item.pending + ' 项待审批 · ' + item.uncertain + ' 项待核对'} action="查看请求"
     onClick={() => navigate('skills', '', { tab: 'tools' })} />;
   if (item.kind === 'source') return <Item icon={Plug} title={item.name || '数据源不可用'}
-    detail={[item.library, item.required ? '必需' : '可选', sourceState[item.state]].join(' · ')} action="管理同步"
+    detail={[item.library, item.required ? '必需' : '可选', sourceStates[item.state]].join(' · ')} action="管理同步"
     onClick={() => navigate('resources', '', { id: item.kb_id, knowledgeTab: 'connect' })} />;
   if (item.kind === 'index') return <Item icon={BookOpen} title={item.name}
     detail={item.count + ' 份文档索引失败'} action="检查文档" onClick={() => navigate('resources', '', { id: item.id })} />;

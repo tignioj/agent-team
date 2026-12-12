@@ -106,3 +106,56 @@ test('空间管理员通过界面接入 API 与远程 MCP、绑定知识库、�
   assert.equal(await button(page, '接入 API').count(), 0);
   await api(page, 'GET', root + '/sources', undefined, 403);
 });
+
+test('知识库版本未变时独立复查同步计划，新计划替换旧弹窗，撤权后不保留管理内容', { timeout: 35000 }, async t => {
+  const { owner, admin, root, a, api, post, kb, local } = await fixture(t);
+  await api(owner, 'PATCH', root + '/members/' + a.id, { role: 'admin', version: 2 });
+  const source = await post(owner, root + '/sources', { name: '政策来源', kind: 'api',
+    url: 'https://docs.example.org/schedule', ttl_minutes: 10 });
+  const path = '/resources/' + kb.id + '/connectors';
+  const conn = await post(owner, path, { ...local, version: 2, source_key: source.id });
+  const plan = path + '/' + conn.id + '/schedule';
+  const refresh = () => admin.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await admin.goto('/');
+  await button(admin, '查看 产品手册').click();
+  await button(admin.locator('.kb-tabs'), '数据源与 MCP').click();
+  await button(admin, '定时同步').waitFor();
+  const scheduled = await api(owner, 'PUT', plan, { ...local, version: 2, minutes: 15, confirm_gap: true });
+  await refresh();
+  await button(admin, '调整计划').waitFor();
+  await admin.getByText(/同步间隔达到或超过有效期/).waitFor();
+  await button(admin, '调整计划').click();
+  const modal = admin.getByRole('dialog');
+  await modal.getByLabel(/同步间隔/).fill('6');
+  await api(owner, 'PUT', plan, { ...local, version: 2, minutes: 7, schedule_id: scheduled.schedule_id });
+  await refresh();
+  await modal.waitFor({ state: 'hidden' });
+  await admin.getByText(/每 7 分钟/).waitFor();
+  await button(admin, '调整计划').click();
+  assert.equal(await modal.getByLabel(/同步间隔/).inputValue(), '7');
+  await api(owner, 'PUT', '/resources/' + kb.id + '/members/' + a.id, { version: 0, access: 'read' });
+  await refresh();
+  await modal.waitFor({ state: 'hidden' });
+  await button(admin, '调整计划').waitFor({ state: 'detached' });
+  assert.equal(await admin.getByText(/政策来源/).count(), 0);
+  assert.equal((await api(owner, 'GET', '/resources/' + kb.id + '?' + new URLSearchParams(local))).version, 2);
+});
+
+test('个人令牌被其他标签页撤销时，页面复查会收起一次性展示', { timeout: 30000 }, async t => {
+  const { owner, post, kb, local, api } = await fixture(t);
+  const path = '/resources/' + kb.id + '/mcp';
+  const server = await post(owner, path, { ...local, version: 2, name: '查询政策' });
+  await owner.goto('/');
+  await button(owner, '查看 产品手册').click();
+  await button(owner.locator('.kb-tabs'), '数据源与 MCP').click();
+  await button(owner, '生成令牌').click();
+  const modal = owner.getByRole('dialog');
+  await button(modal, '生成令牌').click();
+  await modal.getByLabel('Authorization 请求头').waitFor();
+  await button(owner, '重置令牌').waitFor({ state: 'attached' });
+  await api(owner, 'DELETE', path + '/' + server.id + '/token', { ...local, version: 2 });
+  await owner.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await modal.waitFor({ state: 'detached' });
+  await button(owner, '生成令牌').waitFor();
+  assert.equal(await owner.getByLabel('Authorization 请求头').count(), 0);
+});

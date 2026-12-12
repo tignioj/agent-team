@@ -2,15 +2,18 @@ import { audit, checkVersion, db, fail, id, requiredText, route } from './core.j
 import { activeMember, requireResource } from './resource-access.js';
 import { readToken, sealToken } from './source-credentials.js';
 import { parseSourceUrl } from './source-transport.js';
+import { readView } from './revalidated-view.js';
+
+function managementPath(req) {
+  const path = { space_id: req.params.spaceId, shared_id: null };
+  if (!['owner', 'admin'].includes(activeMember(req.user, path)?.role)) {
+    fail(403, '仅空间所有者和管理员可以管理数据源和 MCP 服务');
+  }
+  return path;
+}
 
 function manager(handler) {
-  return route(req => {
-    const path = { space_id: req.params.spaceId, shared_id: null };
-    if (!['owner', 'admin'].includes(activeMember(req.user, path)?.role)) {
-      fail(403, '仅空间所有者和管理员可以管理数据源和 MCP 服务');
-    }
-    return handler(req, path);
-  });
+  return route(req => handler(req, managementPath(req)));
 }
 
 const inUse = `EXISTS (SELECT 1 FROM data_connections c JOIN resources r ON r.id = c.resource_id
@@ -101,7 +104,10 @@ function changeSource(req, path) {
 
 export default function registerCatalog(app, overview) {
   const path = '/api/spaces/:spaceId/sources';
-  app.get(path, manager(overview));
+  app.get(path, readView('source.list', req => {
+    const event = managementPath(req);
+    return { event, data: overview(req, event) };
+  }));
   app.post(path, manager(createSource));
   app.put(path + '/:sourceId', manager(changeSource));
   app.delete(path + '/:sourceId', manager(changeSource));

@@ -24,7 +24,7 @@ const operations = {
   'source.register': '接入空间数据源', 'source.credential': '更新数据源凭据', 'source.remove': '删除空间数据源',
   'source.schedule': '设置定时同步', 'source.unschedule': '停止定时同步', 'agent.limits': '调整 Agent 能力上限',
   'source.sync': '同步资料', 'source.failed': '同步失败', 'source.disconnect': '断开数据源',
-  'source.requirement': '调整来源必需性',
+  'source.requirement': '调整来源必需性', 'source.list': '查看空间数据源', 'source.services': '查看知识库同步与服务',
   'mcp.create': '创建 MCP 服务', 'mcp.stop': '停用 MCP 服务', 'mcp.issue': '签发 MCP 令牌',
   'mcp.revoke': '撤销 MCP 令牌', 'mcp.call': '调用 MCP 工具',
   'tenant.create': '创建企业', 'session.login': '账号登录', 'session.logout': '退出登录',

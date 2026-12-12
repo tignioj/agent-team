@@ -6,6 +6,8 @@ import { syncDocuments } from './knowledge.js';
 import registerCatalog, { listSources, resolveSource } from './source-catalog.js';
 import { claimSource, runSource, schedule } from './source-sync.js';
 import registerMcp from './mcp.js';
+import { readView } from './revalidated-view.js';
+import { sourceStatus } from '../shared/source-status.ts';
 
 function access(req, manage = true) {
   const reading = ['GET', 'HEAD'].includes(req.method);
@@ -33,6 +35,7 @@ function management(user, path, libraries) {
   const ids = JSON.stringify(libraries.map(kb => kb.id));
   const sources = listSources(user, path.space_id);
   const byId = new Map(sources.map(s => [s.id, s]));
+  const now = Date.now();
   const endpoints = endpointsFor(user, path, ids, true);
   const connections = db.prepare(`SELECT c.id, c.resource_id, source_key, source_ref, share, required, policy_version, synced_at, expires_at,
       s.id AS schedule_id, s.minutes, s.next_at, s.failures,
@@ -40,9 +43,10 @@ function management(user, path, libraries) {
         WHERE i.connection_id = c.id AND i.retired = 0) AS document_count
     FROM data_connections c LEFT JOIN source_schedules s ON s.connection_id = c.id
     WHERE c.tenant_id = ? AND c.resource_id IN (SELECT value FROM json_each(?)) AND disconnected = 0`)
-    .all(user.tenant_id, ids).map(({ source_ref, ...item }) => {
-      const source = byId.get(item.source_key);
-      return { ...item, required: !!item.required, available: !!source && !source.needs_token && String(source.version) === source_ref };
+    .all(user.tenant_id, ids).map(row => {
+      const { source_ref, ...item } = row;
+      const state = sourceStatus(row, byId.get(item.source_key), now);
+      return { ...item, required: !!item.required, available: state !== 'credentials', state };
     });
   const grants = db.prepare(`SELECT DISTINCT g.resource_id, g.shared_id, h.name AS shared_name
     FROM grants g JOIN hubs h ON h.id = g.shared_id JOIN participation p ON p.hub_id = g.shared_id
@@ -61,12 +65,12 @@ function spaceOverview(req, path) {
 }
 
 function overview(req) {
-  const { resource, path } = access(req, false);
+  const { resource, path, event } = access(req, false);
   if (!resource.can_manage_connectors) {
-    return { endpoints: endpointsFor(req.user, path, JSON.stringify([resource.id]), false, resource.grant_id) };
+    return { event, data: { endpoints: endpointsFor(req.user, path, JSON.stringify([resource.id]), false, resource.grant_id) } };
   }
   const { libraries, ...data } = management(req.user, path, [resource]);
-  return { ...data, grants: libraries[0].grants };
+  return { event, data: { ...data, grants: libraries[0].grants } };
 }
 
 function createConnection(req) {
@@ -187,7 +191,7 @@ export default function registerConnectors(app) {
   }
   registerCatalog(app, spaceOverview);
   const base = '/api/resources/:id/connectors';
-  app.get(base, route(overview));
+  app.get(base, readView('source.services', overview));
   app.post(base, route(createConnection));
   app.put(base + '/:connectionId/requirement', route(setRequirement));
   app.post(base + '/:connectionId/sync', rateLimit({

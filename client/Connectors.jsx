@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Clock3, Copy, KeyRound, Plus, RefreshCw } from 'lucide-react';
 import { api, Confirm, Form, formatTime, Modal } from './ui.jsx';
 import SourceCatalog, { AddSourceButtons, AddSourceDialog } from './SourceCatalog.jsx';
+import { useWorkspaceData } from './workspace-data.js';
+import { intervalGap, sourceStates } from '../shared/source-status.ts';
 import './connectors.css';
 
 function LibraryPicker({ libraries, value, select }) {
@@ -72,7 +74,7 @@ function ScheduleDialog({ connection, ttl, close, save }) {
         <div className="small-text muted">来源有效期 {ttl} 分钟
           {connection.expires_at > Date.now() && ' · 当前快照有效至 ' + formatTime(connection.expires_at)}
           {Number(minutes) >= 5 && Number(minutes) <= 10080 && ' · 保存后预计首次同步 ' + formatTime(next)}</div>
-        {gap >= 0 ? <>
+        {intervalGap(Number(minutes), ttl) ? <>
           <p className="error" role="alert">{gap > 0 ? '每轮至少有 ' + gap + ' 分钟无法访问来源资料。' : '同步间隔与有效期相同，资料到期时将暂停访问。'}
             {ttl <= 5 ? '最短同步间隔为 5 分钟，请考虑使用更长有效期的来源。' : '建议缩短间隔，为排队与重试留出时间。'}</p>
           <label className="row"><input type="checkbox" required name="confirm_gap" key={minutes} />我接受资料到期后暂时无法访问</label>
@@ -114,8 +116,8 @@ function TokenDialog({ resource, close, issue, server }) {
 }
 
 function ConnectionRow({ conn, source, libraryName, busy, sync, schedule, requirement, disconnect }) {
-  const valid = conn.expires_at > Date.now();
-  const running = busy === conn.id || conn.syncing_until > Date.now();
+  const valid = conn.state === 'ready' || conn.state === 'gap';
+  const running = busy === conn.id || conn.state === 'syncing';
   const available = conn.available && !source?.needs_token;
   return <div className="list-item row between">
     <div>
@@ -123,14 +125,16 @@ function ConnectionRow({ conn, source, libraryName, busy, sync, schedule, requir
         {libraryName && ' → ' + libraryName}</strong>
       <p className="muted small-text">{conn.required ? '必需来源' : '可选来源'} · {conn.share ? '跟随知识库授权' : '仅本空间'} · {conn.document_count} 份文档
         {conn.synced_at && ' · 上次同步 ' + formatTime(conn.synced_at)}</p>
-      <small className={valid || conn.expires_at === null ? 'muted' : 'red-text'}>
+      <small className={valid || conn.state === 'new' || running ? 'muted' : 'red-text'}>
         {source?.needs_token ? '请在空间数据源中更新凭据' : !available ? '无法匹配原来源，请重新接入后断开旧绑定' :
           running ? '正在同步…' : valid ? '有效至 ' + formatTime(conn.expires_at) :
-            conn.expires_at === null ? '等待首次同步' : '访问已暂停，请同步'}</small>
+            conn.state === 'new' ? sourceStates.new : (conn.state === 'failed' ? '定时同步失败，' : '') + '访问已暂停，请同步'}</small>
       {conn.schedule_id && <p className="small-text muted">每 {conn.minutes} 分钟
         {!!conn.failures && ' · 连续失败 ' + conn.failures + ' 次'}
         {!running && ' · ' + (conn.failures ? '重试 ' : '下次 ') + formatTime(conn.next_at)}</p>}
-      {conn.minutes >= source?.ttl_minutes && <small className="red-text">同步间隔达到或超过有效期，资料会暂时中断。</small>}
+      {intervalGap(conn.minutes, source?.ttl_minutes)
+        ? <small className="red-text">同步间隔达到或超过有效期，资料会暂时中断。</small>
+        : conn.state === 'gap' && <small className="red-text">当前快照将在下次同步前失效，可先点「立即同步」。</small>}
     </div>
     <div className="row">
       <button className="btn small" disabled={!available || !!busy || running} onClick={sync}>
@@ -143,40 +147,59 @@ function ConnectionRow({ conn, source, libraryName, busy, sync, schedule, requir
   </div>;
 }
 
+function pollInterval(data) {
+  if (data?.connections?.some(c => c.state === 'syncing')) return 2000;
+  let delay = 30000;
+  const now = Date.now();
+  for (const item of [...(data?.connections ?? []), ...(data?.endpoints ?? [])]) {
+    if (item.expires_at > now) delay = Math.min(delay, item.expires_at - now);
+  }
+  return Math.max(1000, delay);
+}
+
+// Keep typed fields on a background refresh. A removed library, newer plan
+// or revoked endpoint must not leave a confirmation or credential on screen.
+function stillCurrent(modal, data, resource) {
+  const libraries = data.libraries ?? [resource];
+  const current = kb => libraries.find(item => item?.id === kb.id);
+  if (modal.kb && current(modal.kb)?.version !== modal.kb.version) return false;
+  if (modal.libraries?.some(kb => !current(kb))) return false;
+  if (modal.server) {
+    const server = data.endpoints.find(item => item.id === modal.server.id);
+    if (!server || (modal.issued && data !== modal.beforeIssue && server.expires_at !== modal.issued)) return false;
+    if (modal.type === 'token' || modal.type === 'address') return true;
+    if (modal.type === 'confirm' && modal.path.endsWith('/token')) return server.expires_at === modal.server.expires_at;
+  }
+  if (!data.connections) return false;
+  if (modal.connection) {
+    const row = data.connections.find(item => item.id === modal.connection.id);
+    return row && row.available === modal.connection.available &&
+      row.schedule_id === modal.connection.schedule_id && row.policy_version === modal.connection.policy_version;
+  }
+  return true;
+}
+
 // The space view manages all permitted libraries. Inside a library, the same
 // operations target that single resource and preserve its shared access path.
 export default function Connectors({ space, resource, context, reload, notify }) {
-  const [data, setData] = useState(null);
-  const [error, setError] = useState('');
-  const [modal, setModal] = useState(null);
+  const [intent, setModal] = useState(null);
   const [busy, setBusy] = useState('');
-  const [revision, setRevision] = useState(0);
   const catalogUrl = '/spaces/' + context.space_id + '/sources';
   const url = space ? catalogUrl : '/resources/' + resource.id + '/connectors?' + new URLSearchParams(context);
   const close = () => setModal(null);
-  const refresh = useCallback(() => setRevision(n => n + 1), []);
-  const reloadLibrary = reload ?? refresh;
-
+  const { data, error, reload: refresh } = useWorkspaceData(url, pollInterval, space ?? resource);
+  const stale = !!intent && (!data || !stillCurrent(intent, data, resource));
+  const modal = stale ? null : intent;
   useEffect(() => {
-    const controller = new AbortController();
-    api(url, { signal: controller.signal })
-      .then(value => {
-        if (!controller.signal.aborted) { setData(value); setError(''); }
-      }).catch(err => {
-        if (!controller.signal.aborted) { setError(err.message); setData(null); close(); }
-      });
-    return () => controller.abort();
-  }, [url, space, resource, revision]);
+    if (!stale) return;
+    setModal(null);
+    if (!error) notify('同步计划、服务或访问权限已变化，请重新核对', 'error');
+  }, [stale, notify, error]);
 
-  useEffect(() => {
-    if (modal || busy || !data?.connections?.some(c => c.schedule_id || c.syncing_until > Date.now() || c.expires_at > Date.now())) return;
-    const timer = setTimeout(reloadLibrary, 30_000);
-    return () => clearTimeout(timer);
-  }, [data, modal, busy, reloadLibrary]);
-
-  if (!data) return <p className={'list-item ' + (error ? 'error' : 'muted')}>{error || '正在读取服务…'}</p>;
+  if (!data) return <p className={'list-item ' + (error ? 'error' : 'muted')}>{error || '正在读取服务…'}
+    {error && <button className="text-btn" onClick={refresh}>重新检查</button>}</p>;
   const { connections = [], sources = [], endpoints } = data;
-  const manage = !!space || resource.can_manage_connectors;
+  const manage = !!data.connections && (!!space || resource.can_manage_connectors);
   const libraries = space ? data.libraries : [{ ...resource, grants: data.grants ?? [] }];
   const byId = new Map(libraries.map(kb => [kb.id, kb]));
   const choices = space ? [] : sources.filter(s => !s.needs_token && !connections.some(c => c.source_key === s.id));
@@ -203,12 +226,13 @@ export default function Connectors({ space, resource, context, reload, notify })
       notify(err.message, 'error');
     } finally {
       setBusy('');
-      reloadLibrary();
+      refresh();
+      reload?.();
     }
   }
 
-  function confirm(kb, title, path, message) {
-    setModal({ type: 'confirm', kb, title, message, path });
+  function confirm(kb, title, path, message, subject) {
+    setModal({ type: 'confirm', kb, title, message, path, ...subject });
   }
 
   async function copyAddress(server) {
@@ -243,7 +267,7 @@ export default function Connectors({ space, resource, context, reload, notify })
             ttl: sources.find(s => s.id === conn.source_key)?.ttl_minutes })}
           requirement={() => setModal({ type: 'requirement', kb, connection: conn })}
           disconnect={() => confirm(kb, '断开数据源', '/connectors/' + conn.id,
-            '此来源的所有文档会从「' + kb.name + '」移除，历史和共享版本也无法访问。')} />;
+            '此来源的所有文档会从「' + kb.name + '」移除，历史和共享版本也无法访问。', { connection: conn })} />;
       })}
     </section>}
     <section className={space ? 'panel' : undefined}>
@@ -267,9 +291,9 @@ export default function Connectors({ space, resource, context, reload, notify })
               <button className="btn small" onClick={() => setModal({ type: 'token', kb, server })}>
                 <KeyRound />{server.expires_at ? '重置令牌' : '生成令牌'}</button>}
             {server.expires_at && <button className="text-btn" onClick={() => confirm(kb, '撤销令牌',
-              '/mcp/' + server.id + '/token', '已配置此令牌的客户端将立即失去访问权限。')}>撤销令牌</button>}
+              '/mcp/' + server.id + '/token', '已配置此令牌的客户端将立即失去访问权限。', { server })}>撤销令牌</button>}
             {manage && <button className="text-btn red-text" onClick={() => confirm(kb, '停用服务',
-              '/mcp/' + server.id, '「' + server.name + '」的服务地址及所有成员令牌会立即失效。')}>停用</button>}
+              '/mcp/' + server.id, '「' + server.name + '」的服务地址及所有成员令牌会立即失效。', { server })}>停用</button>}
           </div>
         </div>;
       })}
@@ -308,7 +332,8 @@ export default function Connectors({ space, resource, context, reload, notify })
     </Modal>}
     {modal?.type === 'token' && <TokenDialog resource={modal.kb} close={close} server={modal.server} issue={async fields => {
       const result = await mutate(modal.kb, '/mcp/' + modal.server.id + '/token', fields);
-      refresh();
+      setModal(current => current === modal ? { ...current, issued: result.expires_at, beforeIssue: data } : current);
+      refresh({ force: true });
       return result;
     }} />}
     {modal?.type === 'confirm' && <Confirm title={modal.title} message={modal.message} onClose={close}

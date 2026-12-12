@@ -7,7 +7,12 @@ export function useWorkspaceData(path, interval = 30000, revision, { delay = 0, 
   const [snapshot, setSnapshot] = useState({});
   const view = useRef(null);
   const [refresh, request] = useState(0);
-  const reload = useCallback(() => request(n => n + 1), []);
+  const reload = useCallback(options => {
+    // After a one-time value is issued its metadata may already have been
+    // revoked elsewhere, returning to the exact pre-issue representation.
+    if (options?.force === true) view.current = null;
+    request(n => n + 1);
+  }, []);
   useEffect(() => {
     if (view.current?.path !== path) view.current = null;
     if (!path) {

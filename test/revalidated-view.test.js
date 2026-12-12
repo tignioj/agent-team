@@ -77,3 +77,49 @@ test('报告版本不变时也会重验所有来源，降为片段和禁止访�
   await request(owner, 'PUT', acl, { access: 'none', version: 1 });
   await read(base, editor, path, limited.tag, 403);
 });
+
+test('数据源计划、有效期和凭据状态能独立变化，未变化的前台复查不重复记录', async t => {
+  const { base, owner, editor, request, root, here, local, kb, db } = await workspace(t, 'services');
+  const path = root + '/sources';
+  const controls = '/resources/' + kb.id + '/connectors';
+  const source = await request(owner, 'POST', path, { name: '内部政策', kind: 'api',
+    token: 'synthetic-credential', url: 'https://docs.example.org/private-path', ttl_minutes: 30 });
+  const conn = await request(owner, 'POST', controls, { ...local, version: 2, source_key: source.id });
+  const initial = await read(base, owner, path);
+  assert.equal(initial.data.connections[0].state, 'new');
+  await read(base, owner, path, initial.tag, 304);
+  await read(base, editor, path, initial.tag, 403);
+  const detail = await read(base, owner, controls + here, initial.tag);
+  await read(base, owner, controls + here, detail.tag, 304);
+  const regular = await read(base, editor, controls + here, detail.tag);
+  assert.deepEqual(regular.data, { endpoints: [] });
+  assert.doesNotMatch(JSON.stringify(detail.data), /synthetic-credential|private-path|source_ref/);
+  const counts = db.prepare("SELECT action,count(*) AS n FROM audit_events WHERE action IN ('source.list','source.services') GROUP BY action");
+  assert.deepEqual(counts.all().map(row => row.n).sort(), [1, 2]);
+  const now = Date.now();
+  const state = async expected => {
+    const panel = await read(base, owner, controls + here);
+    const catalog = await read(base, owner, path);
+    const home = (await request(owner, 'GET', root + '/workbench')).notifications.items;
+    assert.equal(panel.data.connections[0].state, expected);
+    assert.equal(catalog.data.connections[0].state, expected);
+    assert.equal(home.find(item => item.id === conn.id)?.state, ['syncing','ready'].includes(expected) ? undefined : expected);
+    assert.doesNotMatch(JSON.stringify(home), /example.org|private-path|synthetic-credential/);
+    return panel;
+  };
+  db.prepare('UPDATE data_connections SET expires_at=0 WHERE id=?').run(conn.id);
+  await state('expired');
+  db.prepare('UPDATE data_connections SET syncing_until=? WHERE id=?').run(now + 60000, conn.id);
+  await state('syncing');
+  db.prepare('UPDATE data_connections SET synced_at=?,expires_at=?,syncing_until=NULL WHERE id=?')
+    .run(now - 1620000, now + 180000, conn.id);
+  const fresh = await state('ready');
+  await request(owner, 'PUT', controls + '/' + conn.id + '/schedule', { ...local, version: 2, minutes: 10 });
+  const risk = await state('gap');
+  assert.notEqual(fresh.tag, risk.tag, '第一次排队时长超过当前剩余有效期');
+  await read(base, owner, controls + here, risk.tag, 304);
+  db.prepare('UPDATE source_schedules SET failures=1 WHERE connection_id=?').run(conn.id);
+  await state('failed');
+  db.prepare('UPDATE space_sources SET token=randomblob(32) WHERE id=?').run(source.id);
+  await state('credentials');
+});

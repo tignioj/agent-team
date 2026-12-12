@@ -4,6 +4,8 @@ import { assignments } from './chat-inbox.js';
 import { pendingPlans } from './pending-plans.js';
 import { pendingUpdates, updatePage } from './agent-updates.js';
 import { indexStatus } from './document-access.js';
+import { listSources } from './source-catalog.js';
+import { sourceStatus } from '../shared/source-status.ts';
 
 // Derive work from the records still authorized at read time. There is no
 // separate notification feed that can outlive a grant or group membership.
@@ -52,22 +54,23 @@ function* operations({ user, path, manager }) {
     const kb = libraries.get(id);
     return kb?.can_manage_connectors ? kb : null;
   }
+  const now = Date.now();
   const connections = db.prepare(`SELECT c.id,c.resource_id,c.required,c.synced_at,c.expires_at,
-      s.id AS source, s.name, s.ttl_minutes, c.source_ref<>CAST(s.version AS TEXT) OR length(s.token)=0 AS reauthorize,
-      p.minutes,p.failures,p.next_at
+      c.source_key,c.source_ref,c.syncing_until,p.minutes,p.failures,p.next_at
     FROM data_connections c JOIN resources r ON r.id=c.resource_id
-    LEFT JOIN space_sources s ON s.id=c.source_key AND s.space_id=r.space_id AND s.tenant_id=c.tenant_id
     LEFT JOIN source_schedules p ON p.connection_id=c.id
     WHERE c.tenant_id=? AND r.space_id=? AND r.deleted_at IS NULL AND c.disconnected=0
       AND (c.syncing_until IS NULL OR c.syncing_until<=?)
-    ORDER BY c.required DESC,c.expires_at,c.id`).iterate(user.tenant_id, path.space_id, Date.now());
+    ORDER BY c.required DESC,c.expires_at,c.id`).iterate(user.tenant_id, path.space_id, now);
+  let sources;
   for (const row of connections) {
-    const state = !row.source || row.reauthorize ? 'credentials' : row.failures ? 'failed' :
-      !row.synced_at ? 'new' : !row.expires_at || row.expires_at <= Date.now() ? 'expired' :
-        row.minutes >= row.ttl_minutes || row.next_at >= row.expires_at ? 'gap' : null;
-    if (!state) continue;
     const kb = manageable(row.resource_id);
-    if (kb) yield { kind: 'source', id: row.id, name: row.name, library: kb.name, kb_id: kb.id,
+    if (!kb) continue;
+    sources ??= new Map(listSources(user, path.space_id).map(s => [s.id, s]));
+    const source = sources.get(row.source_key);
+    const state = sourceStatus(row, source, now);
+    if (state === 'ready' || state === 'syncing') continue;
+    yield { kind: 'source', id: row.id, name: source?.name, library: kb.name, kb_id: kb.id,
       required: !!row.required, state };
   }
   const failed = db.prepare(`SELECT DISTINCT d.resource_id FROM document_versions d JOIN resources r ON r.id=d.resource_id
