@@ -10,7 +10,7 @@ import { createArtifact } from './artifacts.js';
 import { indexStatus } from './document-access.js';
 import { indexWarning } from '../shared/source-status.ts';
 import { taskEvent, taskHistory } from './task-history.js';
-import { pilotLabel, taskComparison } from './task-comparison.js';
+import { exportComparison, pilotLabel, taskComparison } from './task-comparison.js';
 import { pollingView } from './revalidated-view.js';
 import { parseTaskPlan, storedPlan } from './task-integrity.ts';
 import { isReturnCategory, isWorking, taskActions, transition } from '../shared/task-state.ts';
@@ -266,6 +266,7 @@ export function registerTasks(app, root) {
   const path = root + '/:chatId/tasks';
   app.post(path, route(create));
   app.get(path + '/comparison', pollingView(taskComparison));
+  app.post(path + '/comparison/export', route(exportComparison));
   app.get(path + '/:taskId/history', pollingView(taskHistory));
   app.put(path + '/:taskId', route(update));
   app.get(path + '/:taskId/result', route(req => {

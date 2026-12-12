@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { button, fixture } from './fixture.js';
 import { modelWorkspace } from './model.js';
@@ -344,6 +345,20 @@ test('管理者按试点标签对比三种流程，费用只按本页输入和�
   await manual.getByText('Agent 执行 0%').waitFor();
   assert.match(await multi.textContent(), /待验收.*%/);
   assert.ok(await d.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  const event = owner.waitForEvent('download');
+  const issued = owner.waitForRequest(r => r.url().endsWith('/tasks/comparison/export'));
+  await button(d, '下载汇总 CSV').click();
+  const file = await event;
+  assert.deepEqual(Object.keys((await issued).postDataJSON()).sort(), ['days','expected','pilot']);
+  assert.match(file.suggestedFilename(), /^pilot-30d-\d{4}-\d{2}-\d{2}\.csv$/);
+  const csv = await readFile(await file.path(), 'utf8');
+  assert.doesNotMatch(csv, /保修|核对原件|条款|人工结论|例外|费用|单价|负责人|管理员|0\.0033|0\.0066/);
+  const [header, ...rows] = csv.slice(1).trimEnd().split('\r\n').map(line => line.split(','));
+  const values = name => rows.map(row => row[header.indexOf(name)]);
+  assert.deepEqual(values('退回次数 / 依据不足'), ['1','0','0']);
+  assert.deepEqual(values('已报 Token'), ['0','33','66']);
+  assert.deepEqual(values('创建任务'), ['1','1','1']);
+  if (process.env.BROWSER_SCREENS) await owner.screenshot({ path: 'output/playwright/pilot-export-mobile.png' });
   await d.getByLabel('试点标签').selectOption('例外');
   assert.equal(await rework.count(), 0);
   assert.equal(await multi.count(), 0);
@@ -437,8 +452,33 @@ test('试点标签在近期样本外仍可查，选择已知标签按整组计�
   await button(dialog, '按标签查找').click();
   await count(1);
   await dialog.getByText('试点标签 · ' + old).waitFor();
+  const files = [];
+  owner.on('download', file => files.push(file));
+  await owner.route('**/tasks/comparison/export', async route => {
+    await post(owner, path + '/tasks', { title: '临时补录', chat_version: 1, source_id: message.id,
+      pilot: old, assignee_id: a.id, reviewer_id: b.id, steps: [] });
+    await route.continue();
+  }, { times: 1 });
+  await button(dialog, '下载汇总 CSV').click();
+  await dialog.getByText(/可见指标已变化/).waitFor();
+  await count(2);
+  assert.equal(files.length, 0);
+  const pending = Promise.withResolvers();
+  const ready = Promise.withResolvers();
+  await owner.route('**/tasks/comparison/export', async route => {
+    const response = await route.fetch();
+    ready.resolve(response.status());
+    await pending.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const aborted = owner.waitForEvent('requestfailed', r => r.url().endsWith('/tasks/comparison/export'));
+  await button(dialog, '下载汇总 CSV').click();
+  assert.equal(await ready.promise, 200);
   await dialog.getByLabel('创建时间').selectOption('7');
+  pending.resolve();
+  await aborted;
   await count(200);
+  assert.equal(files.length, 0);
   assert.equal(await label.inputValue(), '');
   await box.fill('无对应任务');
   await box.press('Enter');

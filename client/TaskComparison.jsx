@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { ChevronLeft } from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronLeft, Download } from 'lucide-react';
 import { estimateCost } from '../shared/task-comparison.ts';
 import { returnCategories } from '../shared/task-state.ts';
 import { useWorkspaceData } from './workspace-data.js';
+import { api } from './ui.jsx';
 import './task-comparison.css';
 
 const labels = { manual: '人工', single: '单步', multi: '多步' };
@@ -38,7 +39,7 @@ const figures = [
   ['完成 P95', row => duration(row.completion_p95_ms)],
   ['执行 / 失败', row => row.attempts + ' / ' + row.failures],
   ['模型请求', row => row.calls],
-  ['已报 Token', row => row.tokens.toLocaleString('zh-CN')],
+  ['已报 Token', row => row.calls && !row.reported ? '—' : row.tokens.toLocaleString('zh-CN')],
   ['未报用量请求', row => row.calls - row.reported],
 ];
 
@@ -99,6 +100,53 @@ function Timing({ rows }) {
         其余时段包括处理、排队和步骤间等待，无法据此推算人工工时。</p>
     </>}
   </details>;
+}
+
+function DownloadSummary({ path, label, data: { days, truncated, limit }, rows, reload }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const request = useRef(null);
+  useLayoutEffect(() => {
+    setBusy(false);
+    return () => {
+      request.current?.abort();
+      request.current = null;
+    };
+  }, [rows, truncated, limit]);
+  async function download() {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setError('');
+    try {
+      const { csv } = await api(path + '/tasks/comparison/export', { method: 'POST',
+        body: { days: String(days), pilot: label || undefined, expected: { overall: rows, truncated, limit } },
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) });
+      if (controller.signal.aborted) return;
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+      link.download = 'pilot-' + days + 'd-' + new Date().toISOString().slice(0, 10) + '.csv';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setError(err.name === 'TimeoutError' ? '导出超时，请重试' : err.message);
+      if ([403,404,409].includes(err.status)) reload({ force: true });
+    } finally {
+      if (!controller.signal.aborted) {
+        request.current = null;
+        setBusy(false);
+      }
+    }
+  }
+  return <div>
+    <button className="btn small" type="button" onClick={download} disabled={busy}>
+      <Download size={15} />{busy ? '正在核对可见任务…' : '下载汇总 CSV'}
+    </button>
+    <p className="muted small-text">仅含当前筛选的统计值，不含标签、人员、原文和费用。小样本仍可能被识别，请限制分发。</p>
+    {error && <p className="error" role="alert">{error}</p>}
+  </div>;
 }
 
 function Results({ rows, price }) {
@@ -187,6 +235,8 @@ export default function TaskComparison({ room, path, close }) {
         </label>
         {Number(price) < 0 && <p className="error" role="alert">单价不能为负数。</p>}
         <p className="muted small-text">费用沿用输入单价的货币单位，缺少用量时显示未知。估算仅含模型请求，不含人工和基础设施。</p>
+        <DownloadSummary key={JSON.stringify([path,days,label])} path={path} label={label} data={data}
+          rows={group?.summary ?? data.overall} reload={reload} />
         <details>
           <summary>如何计算这些指标</summary>
           <ul>

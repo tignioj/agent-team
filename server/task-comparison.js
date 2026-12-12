@@ -1,9 +1,11 @@
-import { db, fail, requiredText } from './core.js';
+import { isDeepStrictEqual } from 'node:util';
+import { audit, db, fail, requiredText } from './core.js';
 import { chatFor, space } from './chat-access.js';
 import { messagesFor } from './chat-messages.js';
 import { resourceLookup } from './resource-access.js';
 import { compareTasks } from '../shared/task-comparison.ts';
 import { consistentHistory, storedPlan } from './task-integrity.ts';
+import { taskCsv } from './task-export.ts';
 
 const limit = 200;
 
@@ -13,13 +15,13 @@ export function pilotLabel(value) {
   return label;
 }
 
-export function taskComparison(req) {
+export function taskComparison(req, filters = req.query, asOf = Date.now()) {
   const chat = chatFor(req);
   if (!chat.can_manage) fail(403, '仅群管理者可查看试点对比');
-  const { days = '30' } = req.query;
+  const { days = '30' } = filters;
   if (!['7','30','90'].includes(days)) fail(400, '试点周期须为 7、30 或 90 天');
-  const since = Date.now() - Number(days) * 86400000;
-  const pilot = req.query.pilot === undefined ? null : pilotLabel(req.query.pilot);
+  const since = asOf - Number(days) * 86400000;
+  const pilot = filters.pilot === undefined ? null : pilotLabel(filters.pilot);
   const agents = resourceLookup(req.user, space(req), 'agent');
   const reader = messagesFor(req, agents);
   const tasks = db.prepare(`SELECT t.id,t.version,t.source_id,t.latest_id,t.pilot,t.status,t.step,t.running_id,
@@ -48,4 +50,19 @@ export function taskComparison(req) {
     if (sample.length > limit) break;
   }
   return { days: Number(days), limit, truncated: sample.length > limit, ...compareTasks(sample.slice(0, limit)) };
+}
+
+export function exportComparison(req) {
+  const asOf = Date.now();
+  const { days, pilot, expected } = req.body;
+  const report = taskComparison(req, { days, pilot }, asOf);
+  // Only use the submitted numbers to detect a stale view. The export is
+  // generated entirely from the currently authorized sample in this transaction.
+  const { overall, limit, truncated } = report;
+  if (!report.total || !isDeepStrictEqual(expected, { overall, limit, truncated })) {
+    fail(409, '可见指标已变化，请核对刷新后的数据再下载');
+  }
+  const csv = taskCsv(report, pilot !== undefined, asOf);
+  audit(req, 'chat.task.export', { space_id: req.params.spaceId, target_id: req.params.chatId });
+  return { csv };
 }

@@ -24,11 +24,24 @@ async function trial(t, suffix, lead = 'owner') {
     { action, version, ...extra });
   const summary = (actor = owner, days = '30', status, pilot) => request(actor, 'GET',
     path + '/tasks/comparison?days=' + days + (pilot === undefined ? '' : '&pilot=' + encodeURIComponent(pilot)), undefined, status);
-  return { ...state, chat: path, calls, make, run, change, summary, localStep, modelStep };
+  const download = (actor, { overall, limit, truncated, days }, pilot, status) => request(actor, 'POST',
+    path + '/tasks/comparison/export', { days: String(days), pilot, expected: { overall, limit, truncated } }, status);
+  return { ...state, chat: path, calls, make, run, change, summary, download, localStep, modelStep };
+}
+
+function parse({ csv }) {
+  assert.ok(csv.startsWith('\uFEFF'));
+  const [header, ...rows] = csv.slice(1).trimEnd().split('\r\n').map(row => row.split(','));
+  assert.equal(new Set(header).size, header.length);
+  assert.equal(rows.length, 3);
+  return rows.map(row => {
+    assert.equal(row.length, header.length);
+    return Object.fromEntries(header.map((key, i) => [key,row[i]]));
+  });
 }
 
 test('同类任务按原始分组比较，首轮退回后再通过不算首轮成功，重试和规划请求计费一次', async t => {
-  const { make, run, change, summary, db, calls, localStep, modelStep, owner, viewer, editor } = await trial(t, 'comparison');
+  const { make, run, change, summary, download, db, calls, localStep, modelStep, owner, viewer, editor } = await trial(t, 'comparison');
   await make([], 'x'.repeat(33), 400);
   await make([], '拆分\n行', 400);
   await summary(editor, '30', 403);
@@ -80,6 +93,16 @@ test('同类任务按原始分组比较，首轮退回后再通过不算首轮�
   const changedGroup = data.groups.find(g => g.label === '例外').summary;
   assert.deepEqual([changedGroup[1].replanned, changedGroup[1].cancelled, changedGroup[0].tasks], [1,1,0]);
   assert.equal(data.overall[0].pending, 1);
+  const [manualCsv, singleCsv, multiCsv] = parse(await download(owner, { ...data, overall: sample.summary }, '保修'));
+  assert.equal(manualCsv['重做 P50（毫秒）'], '1500');
+  assert.equal(manualCsv['首轮通过率（%）'], '0');
+  assert.equal(manualCsv['完整总 Token'], '0');
+  assert.equal(singleCsv['完整总 Token'], '246');
+  assert.equal(singleCsv['按标签筛选'], '是');
+  assert.equal(multiCsv['平均 Agent 执行（毫秒）'], '3000');
+  assert.equal(multiCsv['未报用量请求'], '2');
+  assert.equal(multiCsv['已报 Token'], '');
+  assert.equal(multiCsv['完整总 Token'], '');
   assert.doesNotMatch(JSON.stringify(data), /客户|工单|原文|复核条款|模型代理|答复|核实例外|actor_id|task_id|user_id/);
   db.prepare('UPDATE chat_task_events SET at_ms=at_ms-? WHERE task_id=?').run(8 * 86400000, manual.id);
   assert.equal((await summary(owner, '7')).total, 4);
@@ -87,17 +110,22 @@ test('同类任务按原始分组比较，首轮退回后再通过不算首轮�
 });
 
 test('失去任一历史依据时整单退出对比，撤权不会留下单独的标签或计量', async t => {
-  const { owner, editor, kb, db, request, make, run, change, summary, localStep } = await trial(t, 'comparison-acl', 'editor');
+  const { owner, editor, kb, db, request, make, run, change, summary, download, localStep } = await trial(t, 'comparison-acl', 'editor');
   const task = await make([localStep], '受限业务');
   await run(task.id, 1);
   await change(task.id, 3, 'return', { note: '补充', return_category: 'evidence' });
   await change(task.id, 4, 'replan', { steps: [] });
   const manual = await make([], '原有手工任务');
-  assert.equal((await summary(editor)).total, 2);
+  const original = await summary(editor);
+  assert.equal(original.total, 2);
   await request(owner, 'PUT', '/resources/' + kb.id + '/members/' + editor.id, { version: 0, access: 'none' });
   const trimmed = await summary(editor);
   assert.equal(trimmed.total, 1);
   assert.doesNotMatch(JSON.stringify(trimmed), /受限业务|evidence/);
+  await download(editor, original, undefined, 409);
+  const visible = await download(editor, trimmed);
+  assert.doesNotMatch(visible.csv, /受限业务|原有手工任务|补充/);
+  assert.equal(parse(visible)[1]['创建任务'], '0');
   const hidden = await summary(editor, '30', 200, '受限业务');
   assert.deepEqual(hidden, await summary(editor, '30', 200, '不存在'));
   assert.equal(hidden.total, 0);
@@ -107,6 +135,35 @@ test('失去任一历史依据时整单退出对比，撤权不会留下单独�
   db.prepare('DELETE FROM chat_task_events WHERE task_id=?').run(manual.id);
   assert.deepEqual((await summary(editor)).groups, []);
   assert.equal((await summary(owner)).total, 1);
+});
+
+test('试点导出只接受实时可见汇总，拒绝旧数值和非管理者，不复制任意文本到文件或审计', async t => {
+  const { make, db, summary, download, owner, editor, viewer, chat } = await trial(t, 'comparison-csv');
+  const label = '=1+2,私有标签';
+  const empty = await summary();
+  await download(owner, empty, undefined, 409);
+  await make([], label);
+  const data = await summary(owner, '7', 200, label);
+  await download(editor, data, label, 403);
+  await download(viewer, data, label, 403);
+  await download(owner, { ...data, truncated: true }, label, 409);
+  const forged = structuredClone(data);
+  forged.overall[0].tokens = '=1+2';
+  await download(owner, forged, label, 409);
+  const result = await download(owner, data, label);
+  assert.doesNotMatch(result.csv, /私有|客户|模拟|工单|原文|[=+@]|姓名|价格|费用|单价/);
+  const [manual, single] = parse(result);
+  assert.equal(manual['首轮通过率（%）'], '');
+  assert.equal(manual['周期（天）'], '7');
+  assert.equal(manual['已截断'], '否');
+  assert.equal(single['完整总 Token'], '');
+  assert.equal(single['创建任务'], '0');
+  const audit = db.prepare("SELECT * FROM audit_events WHERE tenant_id=? AND action='chat.task.export'").all(owner.tenant_id);
+  assert.equal(audit.length, 1);
+  assert.equal(audit[0].target_id, chat.split('/').at(-1));
+  assert.equal(audit[0].detail, null);
+  await make([], label);
+  await download(owner, data, label, 409);
 });
 
 test('试点上限按最新可见任务计算，不能由不完整历史挤占名额', async t => {
