@@ -2,12 +2,13 @@ import { db, fail, requiredText } from './core.js';
 import { space } from './chat-access.js';
 import { messagesFor } from './chat-messages.js';
 import { resourceLookup } from './resource-access.js';
+import { storedPlan } from './task-integrity.ts';
 
 // Counts and the inbox must agree. Neither a pending assignment nor a cursor
 // is a grant to read an old title after losing the group or the evidence.
 export function* assignments(req, path, filter = 'all', visible) {
   const rows = db.prepare(`SELECT t.id,t.chat_id,c.name AS room,t.title,t.status,t.version,t.updated_at,
-      t.source_id,t.latest_id
+      t.source_id,t.latest_id,t.step,t.steps,t.running_id
     FROM chat_members me JOIN members m ON m.space_id=me.space_id AND m.user_id=me.user_id
     JOIN chats c ON c.id=me.chat_id JOIN chat_tasks t ON t.chat_id=c.id
     WHERE me.user_id=? AND me.tenant_id=? AND me.space_id=? AND m.role<>'viewer'
@@ -17,7 +18,9 @@ export function* assignments(req, path, filter = 'all', visible) {
     ORDER BY t.updated_at DESC,t.rowid DESC`)
     .iterate(req.user.id, req.user.tenant_id, path.space_id, filter, filter);
   const readers = new Map();
-  for (const { source_id, latest_id, ...task } of rows) {
+  for (const row of rows) {
+    if (!storedPlan(row)) continue;
+    const { source_id, latest_id, step, steps, running_id, ...task } = row;
     const chatId = task.chat_id;
     if (!readers.has(chatId)) {
       visible ??= resourceLookup(req.user, path, 'agent');

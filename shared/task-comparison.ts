@@ -1,10 +1,10 @@
+import type { TaskEventKind } from './task-state.ts';
+
 export const workflows = ['manual', 'single', 'multi'] as const;
 type Workflow = typeof workflows[number];
-type EventKind = 'create' | 'assign' | 'replan' | 'start' | 'advance' | 'ready' | 'failed' |
-  'submit' | 'return' | 'approve' | 'cancel';
 
 interface TaskEvent {
-  kind: EventKind;
+  kind: TaskEventKind;
   at_ms: number;
   planned: number;
   calls: number;

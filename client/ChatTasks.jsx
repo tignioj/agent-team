@@ -4,8 +4,8 @@ import { api, Confirm, Form, Modal } from './ui.jsx';
 import { Citations, CitedReport } from './Citations.jsx';
 import TaskHistory, { failures } from './TaskHistory.jsx';
 import TaskComparison from './TaskComparison.jsx';
+import { isWorking, maxTaskSteps, taskActions, taskStatuses } from '../shared/task-state.ts';
 
-const statuses = { open: '待处理', active: '进行中', running: '执行中', review: '待验收', done: '已完成', cancelled: '已取消' };
 const preset = ['拆解原消息中的问题，列出需要核实的要点', '检索相关资料，提取可核验的依据', '对照上一步结果分析差异，标明不确定项', '综合原问题和上一步结果，编写带来源的报告'];
 const member = (room, id) => room.members.find(row => row.id === id)?.name ?? '成员已离开';
 
@@ -37,10 +37,10 @@ function Plan({ room, task }) {
       agent_id: row.agent_id, version: agentFor(row)?.version, task: row.task, q: row.q,
     })))} />
     <div className="row between">
-      <strong>{steps.length ? '按顺序执行 · ' + steps.length + ' / 4' : '人工核实'}</strong>
+      <strong>{steps.length ? '按顺序执行 · ' + steps.length + ' / ' + maxTaskSteps : '人工核实'}</strong>
       {!!available.length && <div className="row">
         {!steps.length && <button className="btn small" type="button" onClick={() => setSteps(preset.map(add))}>套用四步流程</button>}
-        <button className="btn small" type="button" disabled={steps.length >= 4} onClick={() => setSteps([...steps, add()])}>
+        <button className="btn small" type="button" disabled={steps.length >= maxTaskSteps} onClick={() => setSteps([...steps, add()])}>
           <Plus />添加 Agent 步骤</button>
       </div>}
     </div>
@@ -74,8 +74,15 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source, faile
   const [publish, setPublish] = useState(false);
   const [version] = useState(task?.version);
   const [running, setRunning] = useState(false);
-  const stale = !running && version !== task?.version;
   const step = task?.steps[task.step];
+  const allowed = action === 'create' ? room.can_task : taskActions(task, task.steps.length, task).has(action);
+  const changed = version !== task?.version ? '任务已有新进度' :
+    !allowed || (publish && !room.can_set_access) ? '任务权限已变化' :
+      action === 'run' && step?.blocked ? step.blocked : '';
+  // An old confirmation must not silently become usable if access is restored.
+  const [invalidated, setInvalidated] = useState('');
+  useEffect(() => { if (!running && changed) setInvalidated(changed); }, [running, changed]);
+  const stale = !running && (invalidated || changed);
   const labels = { create: '创建任务', run: task?.retry_reason ? '确认重试' : '执行本步骤', assign: '保存分工', replan: '重置进度并保存',
     submit: '提交验收', approve: '确认通过', return: '退回重做', cancel: '取消任务' };
   async function save({ plan, ...form }) {
@@ -98,9 +105,9 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source, faile
     }
     if (active.current) saved();
   }
-  return <Form onCancel={running ? null : cancel} onSave={save} submitLabel={labels[action]} disabled={stale}>
+  return <Form onCancel={running ? null : cancel} onSave={save} submitLabel={labels[action]} disabled={!!stale}>
     {stale && <div className="chat-guard" role="alert">
-      任务已有新进度，此处不能继续提交。<button type="button" className="text-btn" onClick={cancel}>核对当前任务</button>
+      {stale}，此处不能继续提交。<button type="button" className="text-btn" onClick={cancel}>核对当前任务</button>
     </div>}
     {action === 'create' && <>
       <blockquote className="chat-quote">{source.content.slice(0, 300)}</blockquote>
@@ -116,7 +123,7 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source, faile
     {action === 'run' && step && <>
       <p>以你的权限调用「{step.name}」完成第 {task.step + 1} 步，结果将发送到群聊。</p>
       {task.retry_reason && <p className="chat-guard">本次重试计入新的运行用量，保留此前已完成的步骤。</p>}
-      {step.engine === 'model' && <label className="row"><input type="checkbox" required name="confirm" disabled={running || stale} />
+      {step.engine === 'model' && <label className="row"><input type="checkbox" required name="confirm" disabled={running || !!stale} />
         同意将原消息、上一步结果、步骤说明及命中资料发送给模型</label>}
     </>}
     {action === 'submit' && <label className="field">核实结果<textarea required name="content" maxLength={4000} rows={4} /></label>}
@@ -138,7 +145,7 @@ function TaskDetail({ task, path, spaceId, act, openArtifact }) {
   const [full, setFull] = useState(null);
   const [error, setError] = useState('');
   const step = task.steps[task.step];
-  const working = ['open', 'active'].includes(task.status);
+  const actions = taskActions(task, task.steps.length, task);
   const result = task.result;
   async function load() {
     try { setFull(await api(path + '/tasks/' + task.id + '/result?version=' + task.version)); }
@@ -164,17 +171,16 @@ function TaskDetail({ task, path, spaceId, act, openArtifact }) {
     </section>}
     {task.artifact && <button className="btn" onClick={() => openArtifact(task.artifact.id)}>打开报告 · {task.artifact.name}</button>}
     <div className="row">
-      {task.mine && working && (step
-        ? <button className="btn primary" disabled={!!step.blocked} onClick={() => act('run')}><Play />
-          {task.retry_reason ? '重试' : '运行'}第 {task.step + 1} 步</button>
-        : <button className="btn primary" onClick={() => act('submit')}>填写核实结果</button>)}
-      {task.review && task.status === 'review' && <>
+      {actions.has('run') && <button className="btn primary" disabled={!!step.blocked} onClick={() => act('run')}><Play />
+        {task.retry_reason ? '重试' : '运行'}第 {task.step + 1} 步</button>}
+      {actions.has('submit') && <button className="btn primary" onClick={() => act('submit')}>填写核实结果</button>}
+      {actions.has('approve') && <>
         <button className="btn primary" disabled={result?.truncated && !full} onClick={() => act('approve')}>验收通过</button>
         <button className="btn" onClick={() => act('return')}>退回</button>
       </>}
-      {task.manage && (working || task.status === 'review') && <>
+      {actions.has('assign') && <>
         <button className="btn" onClick={() => act('assign')}>调整分工</button>
-        {working && <button className="btn" onClick={() => act('replan')}>重新编排</button>}
+        {actions.has('replan') && <button className="btn" onClick={() => act('replan')}>重新编排</button>}
         <button className="text-btn red-text" onClick={() => act('cancel')}>取消任务</button>
       </>}
     </div>
@@ -215,7 +221,7 @@ export default function ChatTasks({ room, path, spaceId, messageId, me, close, r
       </div>}
       {selected && <div className="row between"><button className="text-btn" onClick={list}>
         <ChevronLeft size={16} />{back ? backLabel : '全部任务'}</button>
-        {task && !task.restricted && <span className="badge">{statuses[task.status]}</span>}</div>}
+        {task && !task.restricted && <span className="badge">{taskStatuses[task.status]}</span>}</div>}
       {unavailable ? <>
         <p>这条消息或其来源已不可见。</p>
       </> : <>
@@ -237,16 +243,16 @@ export default function ChatTasks({ room, path, spaceId, messageId, me, close, r
           </>
           : !room.tasks.length ? <p className="muted">在群消息下选择「转任务」，分配核实人或安排 Agent 步骤。</p>
           : room.tasks.map(t => t.restricted ? <div className="row between" key={t.id}>
-            <p className="muted">来源受限，无法查看此任务。</p>
+            <p className="muted">{t.invalid ? '任务进度与步骤配置不一致，请联系管理员核查。' : '来源受限，无法查看此任务。'}</p>
             {t.can_cancel && <button className="text-btn red-text" onClick={() => setWithdraw(t)}>取消受限任务</button>}
           </div> :
             <button key={t.id} className="task-summary row between" onClick={() => setSelected(t.id)}>
               <span><strong>{t.title}</strong><small className="muted">
                 {member(room, t.assignee_id)} · {t.steps.length ? t.step + '/' + t.steps.length + ' 步' : '人工核实'}
-                {t.review && t.status === 'review' ? ' · 待我验收' : t.mine && ['open', 'active'].includes(t.status) && ' · 待我处理'}
+                {t.review && t.status === 'review' ? ' · 待我验收' : t.mine && isWorking(t) && ' · 待我处理'}
                 {t.assignment_issue && <strong className="red-text"> · 需检查分工</strong>}
               </small></span>
-              <span className={'badge ' + (t.status === 'done' ? 'green' : 'orange')}>{statuses[t.status]}</span>
+              <span className={'badge ' + (t.status === 'done' ? 'green' : 'orange')}>{taskStatuses[t.status]}</span>
             </button>)}
       </>}
     </div>

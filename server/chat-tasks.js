@@ -11,6 +11,8 @@ import { indexStatus } from './document-access.js';
 import { indexWarning } from '../shared/evidence.ts';
 import { taskEvent, taskHistory } from './task-history.js';
 import { taskComparison } from './task-comparison.js';
+import { parseTaskPlan, storedPlan } from './task-integrity.ts';
+import { isWorking, taskActions, transition } from '../shared/task-state.ts';
 
 function assignee(req, key) {
   if (!members(req.params.spaceId, req.params.chatId).some(m => m.id === key && m.role !== 'viewer')) {
@@ -20,19 +22,18 @@ function assignee(req, key) {
 }
 
 function stepsFor(req, steps) {
-  if (!Array.isArray(steps) || steps.length > 4) fail(400, '任务最多安排 4 个 Agent 步骤');
-  return steps.map(row => {
-    const agent_id = requiredText(row?.agent_id, '步骤 Agent');
+  let plan;
+  try { plan = parseTaskPlan(steps); }
+  catch (error) { fail(400, error.message); }
+  for (const { agent_id, version, q } of plan) {
     checkAgent(req, agent_id);
     const resource = requireResource(req.user, space(req), agent_id);
-    checkVersion(resource, row.version);
-    const config = agentConfig(req.user, agent_id, row.version);
+    checkVersion(resource, version);
+    const config = agentConfig(req.user, agent_id, version);
     if (!config?.sources.length || !resource.can_run) fail(403, '请选择允许调用的问答 Agent');
-    const task = requiredText(row.task, '步骤说明', 500);
-    const q = row.q ? requiredText(row.q, '步骤检索词') : '';
     if (!q && config.engine === 'local') fail(400, '本地检索步骤需填写关键词');
-    return { agent_id, version: row.version, task, q };
-  });
+  }
+  return plan;
 }
 
 function create(req) {
@@ -81,12 +82,13 @@ export function taskList(req, chat, agents, reader) {
     const source = reader.get(task.source_id).message;
     const latest = reader.get(task.latest_id).message;
     if (source.restricted || latest.restricted) {
-      const cancel = rights(chat, req.user, task).manage && ['open','active','review'].includes(status);
+      const cancel = rights(chat, req.user, task).manage && (isWorking(task) || status === 'review');
       return { id, restricted: true, ...(cancel && { can_cancel: true, version }) };
     }
-    const plan = JSON.parse(task.steps);
+    const plan = storedPlan(task);
+    if (!plan) return { id, restricted: true, invalid: true };
     const access = rights(chat, req.user, task);
-    const problem = access.manage && ['open','active','review'].includes(status) && delivery.issue(task, plan);
+    const problem = access.manage && (isWorking(task) || status === 'review') && delivery.issue(task, plan);
     const steps = plan.map(row => {
       const agent = agents.find(a => a.id === row.agent_id);
       if (!agent) return { blocked: 'Agent 已移除或不可见' };
@@ -111,7 +113,9 @@ function load(req, version) {
   if (!task) fail(404, '群任务不存在');
   checkVersion(task, version);
   if (['cancelled', 'done'].includes(task.status)) fail(409, '此任务已经结束');
-  return { chat, task, steps: JSON.parse(task.steps), ...rights(chat, req.user, task) };
+  const steps = storedPlan(task);
+  if (!steps) fail(409, '任务进度与步骤配置不一致，请联系管理员核查');
+  return { chat, task, steps, ...rights(chat, req.user, task) };
 }
 
 function publish(req, chat, task, latest) {
@@ -154,45 +158,42 @@ function checkCoverage(user, steps) {
 
 function update(req) {
   const { body } = req;
-  const { chat, task, steps, mine, manage, review } = load(req, body.version);
+  const state = load(req, body.version);
+  const { chat, task, steps } = state;
   if (task.status === 'running') fail(409, '请先等待该步骤完成或停止运行');
   const action = body.action;
+  const next = taskActions(task, steps.length, state).get(action);
+  // A run must go through the separate execution endpoint and reserve a run ID.
+  if (!next || action === 'run') fail(403, '当前身份或任务阶段不支持此操作，仅指定的独立验收人可通过或退回');
   // Withdrawing a stale task must remain possible after losing all evidence.
   // Do not load, return, or quote the restricted message in that case.
-  const latest = action === 'cancel' && manage ? null : messagesFor(req).requireMessage(task.latest_id);
-  let { status, step, latest_id, assignee_id, reviewer_id, note, note_source_id } = task;
+  const latest = action === 'cancel' ? null : messagesFor(req).requireMessage(task.latest_id);
+  const { status, step } = next;
+  let { latest_id, assignee_id, reviewer_id, note, note_source_id } = task;
   let plan = steps, artifact = null;
-  if (action === 'submit' && mine && !steps.length && status === 'open') {
+  if (action === 'submit') {
     const content = requiredText(body.content, '核实结果', 4000);
     latest_id = append(req, content, null, false, [], latest).id;
-    status = 'review';
-  } else if (action === 'cancel' && manage) {
-    status = 'cancelled';
-  } else if (action === 'assign' && manage) {
+  } else if (action === 'assign') {
     if (status !== 'review') assignee_id = assignee(req, body.assignee_id);
     reviewer_id = assignee(req, body.reviewer_id ?? reviewer_id);
     if (assignee_id === reviewer_id) fail(400, '负责人和验收人必须不同');
-  } else if (action === 'replan' && manage && status !== 'review') {
+  } else if (action === 'replan') {
     plan = stepsFor(req, body.steps);
     if (body.assignee_id !== undefined) assignee_id = assignee(req, body.assignee_id);
     if (body.reviewer_id !== undefined) reviewer_id = assignee(req, body.reviewer_id);
     if (assignee_id === reviewer_id) fail(400, '负责人和验收人必须不同');
     latest_id = task.source_id;
-    step = 0;
-    status = 'open';
-  } else if (action === 'return' && review && status === 'review') {
-    status = 'open';
+  } else if (action === 'return') {
     note = requiredText(body.note, '退回原因', 500);
     note_source_id = latest_id;
     latest_id = task.source_id;
-    step = 0;
-  } else if (action === 'approve' && review && status === 'review') {
+  } else if (action === 'approve') {
     checkCoverage(req.user, steps);
-    if (body.name !== undefined) artifact = publish(req, chat, task, latest);
+    if (body.confirm_publish === true || body.name !== undefined) artifact = publish(req, chat, task, latest);
     note = body.note ? requiredText(body.note, '验收说明', 500) : '';
     note_source_id = latest_id;
-    status = 'done';
-  } else fail(403, '当前身份或任务阶段不支持此操作，仅指定的独立验收人可通过或退回');
+  }
   if (['assign', 'replan', 'submit'].includes(action)) {
     deliveryFor(req).ensure({ source_id: task.source_id, latest_id, assignee_id, reviewer_id, status, step }, plan);
   }
@@ -205,11 +206,13 @@ function update(req) {
 
 async function advance(req, res) {
   const body = req.body;
-  const { chat, task, steps, next, parent, source, config } = withSession(req, () => {
-    const { chat, task, steps, mine } = load(req, body.version);
-    if (!mine) fail(403, '仅当前负责人可执行任务步骤');
+  const { chat, task, steps, next, parent, source, config, started } = withSession(req, () => {
+    const state = load(req, body.version);
+    const { chat, task, steps } = state;
+    if (!state.mine) fail(403, '仅当前负责人可执行任务步骤');
+    const started = taskActions(task, steps.length, state).get('run');
+    if (!started) fail(409, '当前无可执行的步骤');
     const next = steps[task.step];
-    if (!next || !['open', 'active'].includes(task.status)) fail(409, '当前无可执行的步骤');
     checkAgent(req, next.agent_id);
     checkVersion(requireResource(req.user, space(req), next.agent_id), next.version);
     checkCoverage(req.user, steps.slice(0, task.step + 1));
@@ -218,7 +221,7 @@ async function advance(req, res) {
     const parent = reader.requireMessage(task.latest_id, config.engine === 'model');
     const source = reader.requireMessage(task.source_id, config.engine === 'model');
     deliveryFor(req).ensure(task, steps);
-    return { chat, task, steps, next, parent, source, config };
+    return { chat, task, steps, next, parent, source, config, started };
   });
   req.params.id = next.agent_id;
   req.body = { space_id: req.params.spaceId, task: next.task, q: next.q, version: next.version, confirm_model: body.confirm_model };
@@ -233,8 +236,8 @@ async function advance(req, res) {
     },
     start(runId) {
       running = runId;
-      db.prepare("UPDATE chat_tasks SET status='running',running_id=?,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?")
-        .run(runId, task.id);
+      db.prepare('UPDATE chat_tasks SET status=?,running_id=?,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?')
+        .run(started.status, runId, task.id);
       taskEvent(req, task.id, 'start', runId);
     },
     finish({ id, answer, references, warnings }) {
@@ -242,11 +245,13 @@ async function advance(req, res) {
       checkCoverage(req.user, steps.slice(0, task.step));
       const inputs = captureInputs(references, config);
       const reply = append(req, answer, id, true, inputs, parent);
-      const status = task.step + 1 === steps.length ? 'review' : 'active';
-      deliveryFor(req).ensure({ ...task, status, latest_id: reply.id, step: task.step + 1 }, steps);
-      db.prepare(`UPDATE chat_tasks SET status=?,step=step+1,latest_id=?,running_id=NULL,version=version+1,
-        updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(status, reply.id, task.id);
-      taskEvent(req, task.id, status === 'review' ? 'ready' : 'advance', id);
+      const event = started.step + 1 === steps.length ? 'ready' : 'advance';
+      const completed = transition(started, steps.length, event);
+      if (!completed) fail(409, '当前进度无法完成本步骤');
+      deliveryFor(req).ensure({ ...task, ...completed, latest_id: reply.id }, steps);
+      db.prepare(`UPDATE chat_tasks SET status=?,step=?,latest_id=?,running_id=NULL,version=version+1,
+        updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(completed.status, completed.step, reply.id, task.id);
+      taskEvent(req, task.id, event, id);
     },
   });
   res.json({ id: task.id, run_id: result.id, version: task.version + 2 });

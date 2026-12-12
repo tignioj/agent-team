@@ -37,7 +37,7 @@ flowchart TD
 | 工作台 | [工作提醒](../server/workbench.js)按当前成员、授权和任务计算，无独立通知副本。[绑定变更](../server/agent-updates.js)沿原路径核对发布和试问，保存前重新检查版本。[计划影响](../server/pending-plans.js)只显示可见群任务 |
 | 知识检索 | [文档可见性](../server/document-access.js)限定快照，[查询](../server/knowledge.js)构造候选集，[排序](../server/retrieval.ts)处理词项、型号、位置和去重。[评测](evaluation.md)跟踪回归 |
 | 运行与会话 | [Agent](../server/agents.js)负责授权、计量、检索与生成。[对话](../server/conversations.js)、[群任务](../server/chat-tasks.js)、[跨群待办](../server/chat-inbox.js)和[临时预览](../server/run-previews.js)分别维护各自的留存和重验规则 |
-| 群任务执行记录 | [事件记录](../server/task-history.js)与任务变更同一事务，一个任务版本只有一个事件。失败、停止和重启由[数据库触发器](../server/chats.sql)统一记录，记录只保留消息指针和操作元数据，读取时重新校验对应消息权限 |
+| 群任务执行记录 | [状态规则](../shared/task-state.ts)用于页面、服务端和[记录一致性校验](../server/task-integrity.ts)。[事件记录](../server/task-history.js)与任务变更同一事务，一个任务版本只有一个事件。失败、停止和重启由[数据库触发器](../server/chats.sql)统一记录，记录只保留消息指针和操作元数据，读取时重新校验对应消息权限 |
 | 试点对比 | [群内取样](../server/task-comparison.js)逐单核对群管理权、当前和历史依据、运行资源与事件完整性。[分组与统计](../shared/task-comparison.ts)按首次编排归类，已退回、重试和取消的任务保留在原组。只向前端返回标签和汇总，单价由浏览器临时计算 |
 | 技能与工具 | [技能模板](../shared/skills.ts)只做单次参数替换。[工具定义](../server/tool-config.js)、[申请与审批](../server/tools.js)、[调用适配器](../server/tool-client.js)分离。外部操作有独立请求 ID 和结果核对流程 |
 | 文件与产物 | [沙箱文件](../server/agent-files.js)使用一次性环境与限时输出。[产物](../server/artifacts.js)保存全部依赖和引用次序，[表格导出](../server/spreadsheets.js)重新验证当前下载权限 |

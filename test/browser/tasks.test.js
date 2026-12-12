@@ -251,3 +251,47 @@ test('管理者按试点标签对比三种流程，费用只按本页输入和�
   await admin.getByRole('dialog').getByText('保修任务 3').waitFor();
   assert.equal(await button(admin, '试点对比').count(), 0);
 });
+
+test('任务版本未变时撤销群内模型调用，恢复权限也需重开步骤并重新确认', { timeout: 30000 }, async t => {
+  const { owner, admin, a, b, root, post, api, local, kb, base, calls } = await modelWorkspace(t, () => '保修期两年 [1]');
+  const agent = await post(owner, '/resources', { ...local, name: '政策问答', content: '', kind: 'agent',
+    agent: { engine: 'model', sources: [{ id: kb.id, version: 2 }] } });
+  const room = await post(owner, root + '/chats', { name: '政策核实群', member_ids: [a.id], agent_ids: [agent.id] });
+  const path = root + '/chats/' + room.id;
+  const message = await post(owner, path + '/messages', { content: '核实保修期' });
+  await post(owner, path + '/tasks', { title: '核验条款', chat_version: 1, source_id: message.id,
+    assignee_id: a.id, reviewer_id: b.id, steps: [{ agent_id: agent.id, version: 1, task: '核验', q: '保修' }] });
+  await admin.goto(base);
+  await button(admin, '群聊').click();
+  await button(admin, '群任务 · 1').click();
+  const board = admin.getByRole('dialog');
+  await board.getByText('核验条款', { exact: true }).click();
+  await button(board, '运行第 1 步').click();
+  const confirm = board.getByLabel(/同意将原消息/);
+  const run = button(board, '执行本步骤');
+  await confirm.check();
+  const change = async (version, allowed) => {
+    await api(owner, 'PUT', path + '/access', { version, agent_id: agent.id, user_id: a.id, allowed });
+    const loaded = admin.waitForResponse(r => new URL(r.url()).pathname === '/api' + path && r.status() === 200);
+    await admin.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const data = await (await loaded).json();
+    assert.equal(data.tasks[0].version, 1);
+    assert.equal(data.agents[0].can_run, allowed);
+  };
+  await change(1, false);
+  await board.getByRole('alert').filter({ hasText: /群内已禁止调用/ }).waitFor();
+  assert.equal(await run.isDisabled(), true);
+  assert.equal(await confirm.isDisabled(), true);
+  await change(2, true);
+  await admin.getByLabel('发送方式').locator('option').filter({ hasText: /^@政策问答$/ }).waitFor({ state: 'attached' });
+  assert.equal(await run.isDisabled(), true);
+  await button(board, '核对当前任务').click();
+  await button(board, '运行第 1 步').click();
+  assert.equal(await confirm.isChecked(), false);
+  await run.click();
+  assert.equal(calls.length, 0);
+  await confirm.check();
+  await run.click();
+  await board.getByText('待验收', { exact: true }).waitFor();
+  assert.equal(calls.length, 1);
+});

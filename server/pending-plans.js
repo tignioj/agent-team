@@ -1,28 +1,29 @@
 import { db } from './core.js';
 import { chatFor } from './chat-access.js';
 import { messagesFor } from './chat-messages.js';
+import { storedPlan } from './task-integrity.ts';
 
 // Find plans pinned to the version being replaced, or (without a target)
 // steps that already need replanning. A resource permission alone must never
 // reveal private rooms, task titles or a reply whose evidence has been revoked.
 export function* pendingPlans(user, path, visible, target = null) {
   const rows = db.prepare(`SELECT t.id,t.chat_id,t.title,t.status,t.step,t.version,t.creator_id,t.assignee_id,
-      t.source_id,t.latest_id,c.name AS room,a.agent_id,
-      json_extract(step.value,'$.version') AS pinned, r.version AS current
+      t.source_id,t.latest_id,t.steps,t.running_id,c.name AS room,a.agent_id,
+      json_extract(t.steps,step.fullkey||'.version') AS pinned, r.version AS current
     FROM chat_members me
     JOIN chats c ON c.id=me.chat_id
     JOIN chat_tasks t ON t.chat_id=c.id
-    JOIN json_each(t.steps) step ON step.key>=t.step
-    JOIN chat_agents a ON a.chat_id=c.id AND a.agent_id=json_extract(step.value,'$.agent_id')
+    JOIN json_each(t.steps) step ON step.type='object' AND step.key>=t.step
+    JOIN chat_agents a ON a.chat_id=c.id AND a.agent_id=json_extract(t.steps,step.fullkey||'.agent_id')
     JOIN resources r ON r.id=a.agent_id AND r.deleted_at IS NULL
     WHERE me.tenant_id=? AND me.user_id=? AND me.space_id=? AND t.status IN ('open','active')
-      AND ${target ? "a.agent_id=? AND json_extract(step.value,'$.version')=r.version"
-        : "json_extract(step.value,'$.version')<>r.version"}
+      AND ${target ? "a.agent_id=? AND json_extract(t.steps,step.fullkey||'.version')=r.version"
+        : "json_extract(t.steps,step.fullkey||'.version')<>r.version"}
     ORDER BY t.updated_at DESC,t.rowid DESC,step.key`)
     .iterate(user.tenant_id, user.id, path.space_id, ...(target ? [target] : []));
   const chats = new Map(), seen = new Set();
   for (const row of rows) {
-    if (seen.has(row.id) || !visible.has(row.agent_id)) continue;
+    if (seen.has(row.id) || !visible.has(row.agent_id) || !storedPlan(row)) continue;
     const chatId = row.chat_id;
     if (!chats.has(chatId)) {
       const req = { user, params: { chatId, spaceId: path.space_id } };

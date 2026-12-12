@@ -397,3 +397,40 @@ test('人工停止和服务重启均写入一步失败记录，不回放请求',
     assert.equal(calls.length, i + 1);
   }
 });
+
+test('无效步骤和内部事件不能改写进度，明确要求发布却缺名称时不单独验收', async t => {
+  const { owner, editor, request, detail, plan, start, chat, db } = await group(t, 'workflow-input');
+  for (const bad of [false, 0, null, { q: '试探' }]) {
+    await start(owner, { steps: [{ ...plan[0], q: bad }] }, 400);
+  }
+  const task = await start(owner, { steps: [plan[0]] });
+  const path = chat + '/tasks/' + task.id;
+  for (const action of ['run','ready','advance','failed','start','create','__proto__','constructor',null]) {
+    await request(editor, 'PUT', path, { action, version: 1 }, 403);
+  }
+  assert.equal((await detail(owner)).tasks[0].version, 1);
+  await request(editor, 'POST', path + '/run', { version: 1 });
+  await request(owner, 'PUT', path, { version: 3, action: 'approve', confirm_publish: true }, 400);
+  const pending = (await detail(owner)).tasks[0];
+  assert.equal(pending.status, 'review');
+  assert.equal(pending.version, 3);
+  assert.equal(db.prepare('SELECT count(*) n FROM chat_task_events WHERE task_id=?').get(task.id).n, 3);
+  await request(owner, 'PUT', path, { version: 3, action: 'approve', confirm_publish: true, name: '有效报告' });
+  assert.equal((await detail(owner)).tasks[0].artifact.name, '有效报告');
+});
+
+test('一条已存计划异常不影响同群其他任务，异常任务不进待办或统计，不能开始运行', async t => {
+  const { owner, editor, request, detail, plan, start, chats, chat, db, root } = await group(t, 'workflow-damaged');
+  const task = await start(owner, { steps: plan, title: '异常计划' });
+  const healthy = await start(owner, { title: '正常计划' });
+  db.prepare('UPDATE chat_tasks SET steps=? WHERE id=?').run('["无效步骤"]', task.id);
+  const response = await detail(owner);
+  assert.deepEqual(response.tasks.find(row => row.id === task.id), { id: task.id, restricted: true, invalid: true });
+  const inbox = await request(editor, 'GET', chats + '/inbox');
+  assert.deepEqual(inbox.items.map(row => row.id), [healthy.id]);
+  assert.equal((await request(owner, 'GET', chat + '/tasks/comparison')).total, 1);
+  await request(editor, 'POST', chat + '/tasks/' + task.id + '/run', { version: 1 }, 409);
+  assert.equal(db.prepare('SELECT count(*) n FROM agent_runs WHERE tenant_id=?').get(owner.tenant_id).n, 0);
+  const work = await request(editor, 'GET', root + '/workbench');
+  assert.doesNotMatch(JSON.stringify(work), /异常计划/);
+});

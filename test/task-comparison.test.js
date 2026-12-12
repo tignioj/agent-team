@@ -122,3 +122,26 @@ test('试点上限按最新可见任务计算，不能由不完整历史挤占�
   assert.deepEqual([clipped.total, clipped.truncated, clipped.overall[0].cancelled], [200, true, 200]);
   assert.equal(clipped.groups.some(row => row.label === '最旧'), false);
 });
+
+test('同样条数但流转不成立的执行记录不能计入完成率、用量或标签', async t => {
+  const { make, run, change, summary, db, localStep } = await trial(t, 'comparison-integrity');
+  const a = await make([], '取消的任务');
+  await change(a.id, 1, 'cancel');
+  const b = await make([localStep], '步骤错位');
+  await run(b.id, 1);
+  const c = await make([localStep], '运行错位');
+  await run(c.id, 1);
+  const active = await make([], '正常');
+  await change(active.id, 1, 'submit', { content: '已核对' });
+  assert.equal((await summary()).total, 4);
+  // All rows still satisfy SQLite enum checks and foreign keys.
+  db.prepare("UPDATE chat_task_events SET kind='approve' WHERE task_id=? AND version=2").run(a.id);
+  db.prepare("UPDATE chat_task_events SET step=0 WHERE task_id=? AND version=3").run(b.id);
+  db.prepare('UPDATE chat_task_events SET run_id=(SELECT run_id FROM chat_task_events WHERE task_id=? AND version=2) WHERE task_id=? AND version=3')
+    .run(b.id, c.id);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  const result = await summary();
+  assert.equal(result.total, 1);
+  assert.deepEqual(result.groups.map(row => row.label), ['正常']);
+  assert.equal(result.overall[0].approved, 0);
+});
