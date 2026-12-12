@@ -1,69 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronLeft, Play, Plus, X } from 'lucide-react';
+import { Check, ChevronLeft, Play } from 'lucide-react';
 import { api, Confirm, Form, Modal } from './ui.jsx';
 import { Citations, CitedReport } from './Citations.jsx';
 import TaskHistory, { failures } from './TaskHistory.jsx';
 import TaskComparison from './TaskComparison.jsx';
-import { isWorking, maxTaskSteps, taskActions, taskStatuses } from '../shared/task-state.ts';
+import TaskPlan, { useTaskDraft } from './TaskPlan.jsx';
+import { isWorking, taskActions, taskStatuses } from '../shared/task-state.ts';
 
-const preset = ['拆解原消息中的问题，列出需要核实的要点', '检索相关资料，提取可核验的依据', '对照上一步结果分析差异，标明不确定项', '综合原问题和上一步结果，编写带来源的报告'];
 const member = (room, id) => room.members.find(row => row.id === id)?.name ?? '成员已离开';
-
-function People({ room, task, me }) {
-  const members = room.members.filter(row => row.role !== 'viewer');
-  const [assigned, setAssigned] = useState(task?.assignee_id ?? members.find(row => row.id !== me)?.id ?? me);
-  const options = list => list.map(row => <option key={row.id} value={row.id}>{row.name}</option>);
-  return <div className="form-grid">
-    <label className="field">负责人<select name="assignee_id" required disabled={task?.status === 'review'} value={assigned}
-      onChange={e => setAssigned(e.target.value)}>
-      {!members.some(m => m.id === assigned) && <option disabled value={assigned}>成员已离开</option>}
-      {options(members)}
-    </select></label>
-    <label className="field">验收人<select required name="reviewer_id" key={assigned} defaultValue={task?.reviewer_id ?? me}>
-      {options(members.filter(row => row.id !== assigned))}
-    </select></label>
-    {members.length < 2 && <p className="muted">请先邀请另一名非访客成员参与验收。</p>}
-  </div>;
-}
-
-function Plan({ room, task }) {
-  const available = room.agents.filter(row => row.can_run && row.sources_count);
-  const [steps, setSteps] = useState(task?.steps.map(s => ({ ...s, agent_id: s.agent_id ?? '' })) ?? []);
-  const change = (i, patch) => setSteps(rows => rows.map((row, n) => n === i ? { ...row, ...patch } : row));
-  const add = (task = '', i = 0) => ({ task, agent_id: available[i % available.length]?.id ?? '', q: '' });
-  const agentFor = row => available.find(agent => agent.id === row.agent_id);
-  return <section className="stack">
-    <input type="hidden" name="plan" value={JSON.stringify(steps.map(row => ({
-      agent_id: row.agent_id, version: agentFor(row)?.version, task: row.task, q: row.q,
-    })))} />
-    <div className="row between">
-      <strong>{steps.length ? '按顺序执行 · ' + steps.length + ' / ' + maxTaskSteps : '人工核实'}</strong>
-      {!!available.length && <div className="row">
-        {!steps.length && <button className="btn small" type="button" onClick={() => setSteps(preset.map(add))}>套用四步流程</button>}
-        <button className="btn small" type="button" disabled={steps.length >= maxTaskSteps} onClick={() => setSteps([...steps, add()])}>
-          <Plus />添加 Agent 步骤</button>
-      </div>}
-    </div>
-    <small className="muted">不加步骤时由负责人填写结果。模型步骤接收原消息和上一步结果各最多 4000 字，本地步骤只检索指定关键词。</small>
-    {steps.map((row, i) => <div key={i} className="source-picker">
-      <div className="row between"><strong>步骤 {i + 1}</strong>
-        <button type="button" className="icon-btn" aria-label={'删除步骤 ' + (i + 1)}
-          onClick={() => setSteps(steps.filter((_, n) => n !== i))}><X size={16} /></button></div>
-      <div className="form-grid">
-        <label className="field">执行 Agent<select required value={agentFor(row)?.id ?? ''}
-          onChange={e => change(i, { agent_id: e.target.value })}>
-          <option disabled value="">请选择可用 Agent</option>
-          {available.map(a => <option key={a.id} value={a.id}>{a.name} · v{a.version}</option>)}
-        </select></label>
-        <label className="field">检索关键词{agentFor(row)?.engine === 'model' && '（可选）'}
-          <input maxLength={80} required={agentFor(row)?.engine !== 'model'} value={row.q ?? ''}
-            onChange={e => change(i, { q: e.target.value })} /></label>
-      </div>
-      <label className="field">步骤说明<input maxLength={500} required value={row.task ?? ''}
-        onChange={e => change(i, { task: e.target.value })} /></label>
-    </div>)}
-  </section>;
-}
 
 function TaskAction({ room, task, path, action, me, cancel, saved, source, failed }) {
   const active = useRef(true);
@@ -71,6 +15,7 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source, faile
     active.current = true;
     return () => { active.current = false; };
   }, []);
+  const draft = useTaskDraft(room, task, me, action);
   const [publish, setPublish] = useState(false);
   const [version] = useState(task?.version);
   const [running, setRunning] = useState(false);
@@ -105,7 +50,7 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source, faile
     }
     if (active.current) saved();
   }
-  return <Form onCancel={running ? null : cancel} onSave={save} submitLabel={labels[action]} disabled={!!stale}>
+  return <Form onCancel={running ? null : cancel} onSave={save} submitLabel={labels[action]} disabled={!!stale || draft?.blocked}>
     {stale && <div className="chat-guard" role="alert">
       {stale}，此处不能继续提交。<button type="button" className="text-btn" onClick={cancel}>核对当前任务</button>
     </div>}
@@ -118,8 +63,7 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source, faile
         {[...new Set(room.tasks.map(t => t.pilot).filter(Boolean))].map(label => <option key={label} value={label} />)}
       </datalist>
     </>}
-    {['create', 'assign', 'replan'].includes(action) && <People room={room} me={me} task={task} />}
-    {['create', 'replan'].includes(action) && <Plan room={room} task={task} />}
+    {draft && <TaskPlan draft={draft} />}
     {action === 'run' && step && <>
       <p>以你的权限调用「{step.name}」完成第 {task.step + 1} 步，结果将发送到群聊。</p>
       {task.retry_reason && <p className="chat-guard">本次重试计入新的运行用量，保留此前已完成的步骤。</p>}

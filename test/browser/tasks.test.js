@@ -3,6 +3,63 @@ import test from 'node:test';
 import { button, fixture } from './fixture.js';
 import { modelWorkspace } from './model.js';
 
+test('任务草稿保留版本与验收人，刷新后先确认 Agent 升版和成员离群', { timeout: 35000 }, async t => {
+  const { owner, admin, newPage, a, b, post, root, local, api, kb, base, calls } =
+    await modelWorkspace(t, () => '不应自动运行');
+  const third = await newPage();
+  const invitation = await post(admin, '/invitations', { email: 'third@example.test' });
+  const c = await post(third, '/invitations/accept', { token: invitation.token, name: '专员丙', password: 'only-for-test-4321' });
+  await post(owner, root + '/members', { user_id: c.id, role: 'editor' });
+  const sources = [{ id: kb.id, version: 2 }];
+  const agent = await post(owner, '/resources', { ...local, kind: 'agent', name: '核实助手', content: '', agent: { sources } });
+  const group = { name: '售后群', member_ids: [a.id, c.id], agent_ids: [agent.id] };
+  const room = await post(owner, root + '/chats', group);
+  const path = root + '/chats/' + room.id;
+  const source = await post(owner, path + '/messages', { content: '保修期是多久？' });
+  await owner.goto(base);
+  await button(owner, '群聊').click();
+  await button(owner, '转任务').click();
+  const dialog = owner.getByRole('dialog');
+  const submit = button(dialog, '创建任务');
+  const refresh = () => owner.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await dialog.getByLabel('任务标题').fill('保修起算');
+  await dialog.getByRole('combobox', { name: '负责人', exact: true }).selectOption(a.id);
+  await dialog.getByLabel('验收人').selectOption(c.id);
+  await button(dialog, '添加 Agent 步骤').click();
+  await dialog.getByLabel('检索关键词').fill('保修');
+  await dialog.getByLabel('步骤说明').fill('列出期限和依据');
+  await api(owner, 'PUT', '/resources/' + agent.id, { ...local, version: 1, content: '核查',
+    agent: { sources, engine: 'model' } });
+  // When a form wins the race against the browser refresh the server must
+  // still reject the submitted old version without creating a task.
+  await api(owner, 'POST', path + '/tasks', { chat_version: 1, source_id: source.id, title: '保修起算',
+    assignee_id: a.id, reviewer_id: c.id, steps: [{ agent_id: agent.id, version: 1, task: '核查', q: '保修' }] }, 409);
+  await refresh();
+  await dialog.getByRole('alert').filter({ hasText: /原选 v1 已更新/ }).waitFor();
+  assert.ok(await submit.isDisabled());
+  assert.equal(await dialog.getByLabel('执行 Agent').inputValue(), '');
+  assert.equal(JSON.parse(await dialog.locator('[name=plan]').inputValue())[0].version, 1);
+  await button(dialog, '改用 v2 · 模型').click();
+  assert.ok(await submit.isEnabled());
+  await api(owner, 'PUT', path, { ...group, version: 1, member_ids: [a.id] });
+  await refresh();
+  await dialog.getByLabel('验收人').locator('option:checked').filter({ hasText: '成员不可用' }).waitFor({ state: 'attached' });
+  assert.equal(await dialog.getByLabel('验收人').inputValue(), '');
+  assert.ok(await submit.isDisabled());
+  await dialog.getByLabel('验收人').selectOption(b.id);
+  assert.equal(await dialog.getByLabel('步骤说明').inputValue(), '列出期限和依据');
+  await submit.click();
+  await dialog.getByText('待处理', { exact: true }).waitFor();
+  const { tasks } = await api(owner, 'GET', path);
+  assert.equal(tasks.length, 1);
+  assert.equal(tasks[0].title, '保修起算');
+  assert.equal(tasks[0].reviewer_id, b.id);
+  assert.equal(tasks[0].assignee_id, a.id);
+  assert.equal(tasks[0].steps[0].version, 2);
+  assert.equal(tasks[0].steps[0].q, '保修');
+  assert.equal(calls.length, 0);
+});
+
 test('手机跨群待办可以直接提交和验收，保留当前群未发送的草稿', { timeout: 40000 }, async t => {
   const { owner, admin, post, a, b, root, api } = await fixture(t);
   const base = root + '/chats';

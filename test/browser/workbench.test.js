@@ -51,6 +51,8 @@ test('工作台核对更新、手动重新编排、跨账号运行与验收，�
   const task = owner.getByRole('dialog');
   await task.getByText('Agent 已更新，请重新编排').waitFor();
   await button(task, '重新编排').click();
+  assert.ok(await button(task, '重置进度并保存').isDisabled());
+  await button(task, '改用 v2 · 本地摘录').click();
   await button(task, '重置进度并保存').click();
   await task.waitFor({ state: 'detached' });
   await notices.getByText('重新编排').waitFor({ state: 'detached' });
