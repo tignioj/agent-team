@@ -1,6 +1,7 @@
 import { audit, checkVersion, db, fail, id, requiredText, route, withSession } from './core.js';
 import { activeMember, context, requireResource } from './resource-access.js';
 import { search } from './knowledge.js';
+import { selectEvidence } from './retrieval.ts';
 import { createArtifact } from './artifacts.js';
 import { captureInputs } from './evidence.js';
 import { getDocument } from './document-access.js';
@@ -73,29 +74,22 @@ function document(user, source, key, content = false) {
 function gather(user, sources, terms, limit, mode) {
   const actor = { user, executor: 'worker' };
   let truncated = false;
-  const lists = terms.flatMap(q => sources.map(source => {
+  const lists = terms.map(q => sources.map(source => {
     const page = search({ ...actor, method: 'GET', params: { id: source.id },
       query: { ...source.path, version: String(source.version), q, mode } });
     if (page.truncated) truncated = true;
     return page.results.map(hit => ({ source, hit, length: hit.length }));
   }));
-  // Interleave sources so a single large knowledge base cannot consume the budget.
-  const matches = [];
-  for (let i = 0; i < limit && matches.length < limit; i++) {
-    for (const list of lists) {
-      if (!list[i] || matches.length === limit) continue;
-      const { source, hit, length } = list[i];
-      if (matches.some(item => item.hit.id === hit.id && item.hit.chunk === hit.chunk)) continue;
-      let excerpt = hit.snippet;
-      if (source.mode === 'read') {
-        resolveSource(user, source.path, source);
-        const doc = document(user, source, hit.id, true);
-        excerpt = doc.content.slice(Math.max(0, hit.offset - 450), hit.offset + 750).toWellFormed();
-        audit(actor, 'document.read', { ...source.path, resource_id: source.id, version: source.version, target_id: hit.id });
-      }
-      matches.push({ source, hit, excerpt, length });
+  const matches = selectEvidence(lists, limit).map(({ source, hit, length }) => {
+    let excerpt = hit.snippet;
+    if (source.mode === 'read') {
+      resolveSource(user, source.path, source);
+      const doc = document(user, source, hit.id, true);
+      excerpt = doc.content.slice(Math.max(0, hit.offset - 450), hit.offset + 750).toWellFormed();
+      audit(actor, 'document.read', { ...source.path, resource_id: source.id, version: source.version, target_id: hit.id });
     }
-  }
+    return { source, hit, excerpt, length };
+  });
   return { matches, truncated };
 }
 

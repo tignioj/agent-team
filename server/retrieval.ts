@@ -49,12 +49,55 @@ export function containsCodes(body: string, codes: string[], edges: Edges) {
   return codes.every(code => occurrences(text, code, edges).count > 0);
 }
 
+const before = 65, after = 85;
+
 export function excerpt(body: string, at: number, length: number) {
-  let start = Math.max(0, at - 65);
-  let end = Math.min(body.length, at + length + 85);
+  let start = Math.max(0, at - before);
+  let end = Math.min(body.length, at + length + after);
   if (/[\uDC00-\uDFFF]/.test(body[start])) start--;
   if (/[\uDC00-\uDFFF]/.test(body[end])) end++;
   return (start ? '…' : '') + body.slice(start, end) + (end < body.length ? '…' : '');
+}
+
+interface Candidate {
+  source: { id: string };
+  hit: { id: string; chunk: number; offset: number; length: number };
+}
+
+// Two terms can be hundreds of characters apart in the same stored chunk.
+// A saved search-only citation must actually show the second match to cover it.
+export function covers(a: Candidate, b: Candidate) {
+  return a.source.id === b.source.id && a.hit.id === b.hit.id && a.hit.chunk === b.hit.chunk &&
+    a.hit.offset - before <= b.hit.offset && a.hit.offset + a.hit.length + after >= b.hit.offset + b.hit.length;
+}
+
+// Input is grouped by term, then by authorized library, then by its local rank.
+// Give each term one turn per round. Compare ranks, not raw scores from
+// different corpora. Full-text reads happen only after the bounded selection.
+export function selectEvidence<T extends Candidate>(groups: T[][][], limit: number): T[] {
+  const queues = groups.map(lists => lists.flatMap(list => list.map((item, rank) => ({ item, rank }))))
+    .filter(queue => queue.length);
+  if (limit < queues.length) queues.sort((a, b) => a.length - b.length);
+  const selected: T[] = [];
+  const used = new Map<string, number>();
+  const count = (item: T) => used.get(item.source.id) ?? 0;
+  while (selected.length < limit) {
+    const size = selected.length;
+    for (const queue of queues) {
+      let best;
+      for (const candidate of queue) {
+        if (best && (best.rank < candidate.rank ||
+          (best.rank === candidate.rank && count(best.item) <= count(candidate.item)))) continue;
+        if (!selected.some(item => covers(item, candidate.item))) best = candidate;
+      }
+      if (!best) continue;
+      selected.push(best.item);
+      used.set(best.item.source.id, count(best.item) + 1);
+      if (selected.length === limit) break;
+    }
+    if (selected.length === size) break;
+  }
+  return selected;
 }
 
 function passage(row: Chunk, at: number, length: number) {
