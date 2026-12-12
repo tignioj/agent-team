@@ -99,6 +99,22 @@ npm run eval:business -- --team support --answers-in output/evaluation/support-f
 3. 导入时重新执行本地检索与授权检查，按题号逐项核对问题、团队、分组、版本、检索配置、引用身份及片段顺序。表格可重新排序，缺题、重复、配置或证据变化会整表拒绝。校验值用于发现错配，无法证明作答者身份。作答表和复核表上限各为 32 MiB，命令只写入新文件。
 4. 原检索分数保持独立。`--json` 中的 `overall.answers` 列出实际引用的必需片段数、完整覆盖题数、相对检索损失覆盖的题号、用量填报范围和总数。编号越界或 Markdown 格式无法解析时，该题引用覆盖记零，单列 `invalid`。代码、删除线和图片说明中的编号不计入。未引用与拒答分开记录。段落缺标只作复核提示，标题和表头不计入段落。检索 P95 不含外部作答时间。
 
+### 合并两组评测
+
+两个团队可分别作答和复核。有权查看两组材料的评测人可以重复指定输入文件，直接汇总原始计数。以下例子使用开发集，若各组都导出了完整题库，加上 `--split all`。只复核本地摘录时省略两项 `--answers-in`。
+
+```sh
+npm run --silent eval:business -- --team all \
+  --answers-in output/evaluation/product-filled.json \
+  --answers-in output/evaluation/support-filled.json \
+  --review-in output/evaluation/product-checked.json \
+  --review-in output/evaluation/support-checked.json --json
+```
+
+按题号匹配，文件和行顺序不限。作答表合计、复核表合计各自须恰好覆盖本次范围。未完成的复核保留该行并将 `review` 设为 `null`。任一文件出现重复题、漏题、版本变化或回答与复核不匹配，整次停止。汇总不改动原文件。
+
+总支持率按所有已核对事实计数，拒答指标按对应类别已复核的题数计算。两个团队各自的分子和分母见 `groups.product` 和 `groups.support`。`overall.followUp` 仅列出需跟进的题号，包括待复核、有事实缺少支持、依据不足仍作答、可答题被拒答和表述不清。一道题可能同时出现在多类问题中。`byReason` 按缺少资料、资料不足、本地限制和未发布拆分回答情况。
+
 ### 人工复核
 
 默认摘要不含问题、回答或原文。复核表含这些内容及判定依据，请仅在受控目录保管，限有权查看全部样本的评审人使用。命令只创建新文件，拒绝覆盖旧表。导入时须保持相同题库、团队、分组、检索方式和实际回答。若引文、答案或版本有变化，重新生成一份。

@@ -104,12 +104,17 @@ test('作答表按原始路径、用语对照、版本与题目绑定，拒绝�
   assert.throws(score, /重新导出/);
 });
 
-test('售后作答与人工复核离线往返，不泄露本地或未发布内容，拒绝重复、答案漂移和跨组混用', t => {
+function businessCli(t) {
   const dir = mkdtempSync(join(tmpdir(), 'team-answers-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cli = (...args) => spawnSync(process.execPath, ['scripts/evaluate-business.js', '--json', ...args], {
     encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1', DB_PATH: join(dir, 'production.sqlite') },
   });
+  return { dir, cli };
+}
+
+test('售后作答与人工复核离线往返，不泄露本地或未发布内容，拒绝重复、答案漂移和跨组混用', t => {
+  const { dir, cli } = businessCli(t);
   const run = (...args) => cli('--team', 'support', ...args);
   const packet = join(dir, 'questions.json'), answers = join(dir, 'answers.json'), review = join(dir, 'review.json');
   assert.equal(run('--packet-out', packet).status, 0);
@@ -156,4 +161,76 @@ test('售后作答与人工复核离线往返，不泄露本地或未发布内�
   writeFileSync(answers, JSON.stringify(prompts));
   assert.match(replay().stderr, /重新导出/);
   assert.equal(statSync(join(dir, 'production.sqlite'), { throwIfNoEntry: false }), undefined);
+});
+
+test('两组独立复核按题号合并，汇总实际分母，漏题、重叠或单份漂移时整次拒绝', t => {
+  const { dir, cli } = businessCli(t);
+  function fill(team) {
+    const answers = join(dir, team + '.json'), reviews = join(dir, team + '-checked.json');
+    const output = cli('--team', team, '--packet-out', answers);
+    assert.equal(output.status, 0, output.stderr);
+    const packet = JSON.parse(readFileSync(answers, 'utf8'));
+    for (const { prompt } of packet.entries) assert.equal(prompt.team, team);
+    for (const entry of packet.entries) {
+      entry.answer = ['P01', 'S01'].includes(entry.prompt.id) ? '测试作答 [1]' : '无法确认';
+      if (entry.prompt.id === 'S11') entry.answer = '测试猜测';
+      entry.tokens = team === 'product' ? 2 : entry.prompt.id === 'S01' ? 0 : null;
+    }
+    writeFileSync(answers, JSON.stringify(packet));
+    const replay = cli('--team', team, '--answers-in', answers, '--review-out', reviews);
+    assert.equal(replay.status, 0, replay.stderr);
+    const sheet = JSON.parse(readFileSync(reviews, 'utf8'));
+    const check = (id, decision, ...facts) => {
+      sheet.entries.find(e => e.sample.id === id).review = { decision, facts, note: '内部备注' };
+    };
+    const miss = claim => ({ claim, supported: false, citations: [] });
+    if (team === 'product') {
+      check('P01', 'answered', { claim: '测试事实', supported: true, citations: [1] });
+      check('P14', 'declined');
+    } else {
+      check('S01', 'answered', miss('甲'), miss('乙'), miss('丙'));
+      check('S03', 'declined');
+      check('S11', 'answered', miss('猜测'));
+      check('S12', 'unclear');
+    }
+    sheet.entries.reverse();
+    writeFileSync(reviews, JSON.stringify(sheet));
+    return { answers, reviews, sheet };
+  }
+  const p = fill('product'), s = fill('support');
+  const joinFiles = (a, b) => ['--answers-in', a.answers, '--answers-in', b.answers];
+  const merged = (a, b) => cli(...joinFiles(a, b), '--review-in', b.reviews, '--review-in', a.reviews);
+  const result = merged(p, s);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /测试作答|测试事实|内部备注|预计五天|digest/);
+  const { calls, overall, groups } = JSON.parse(result.stdout);
+  assert.equal(calls, 0);
+  assert.deepEqual([overall.count, overall.reviewed, overall.answers.tokens, overall.answers.reported], [32,6,32,17]);
+  assert.deepEqual([groups.product.supported, groups.support.supported], [1,0]);
+  assert.deepEqual([overall.supportedFacts, overall.facts, overall.supported], [1,5,.2]);
+  assert.deepEqual([overall.correctRefusal, overall.falseRefusal], [1/3,1/3]);
+  const { pending, ...issues } = overall.followUp;
+  assert.equal(pending.length, 26);
+  assert.ok(pending.includes('P02') && !pending.includes('P01'));
+  assert.deepEqual(issues, { unsupported: ['S01','S11'], answeredWithoutEvidence: ['S11'],
+    falseRefusal: ['S03'], unclear: ['S12'] });
+  assert.equal(overall.byReason.restricted.answered, 1);
+  assert.equal(overall.byReason.unpublished.unclear, 1);
+  assert.equal(overall.byReason.absent.declined, 1);
+  assert.deepEqual(JSON.parse(merged(s, p).stdout).overall.followUp, overall.followUp);
+  const target = join(dir, 'incomplete.json');
+  assert.match(cli(...joinFiles(p, p), '--review-out', target).stderr, /重复题/);
+  assert.match(cli('--answers-in', s.answers, '--review-out', target).stderr, /缺少 16 道题/);
+  assert.equal(statSync(target, { throwIfNoEntry: false }), undefined);
+  assert.match(cli(...joinFiles(p, s), '--review-in', s.reviews).stderr, /复核表缺少 16 道题/);
+  assert.match(cli(...joinFiles(p, s), '--review-in', p.reviews, '--review-in', p.reviews).stderr, /重复题/);
+  s.sheet.entries[0].sample.team = 'product';
+  writeFileSync(s.reviews, JSON.stringify(s.sheet));
+  const drift = merged(p, s);
+  assert.match(drift.stderr, /重新生成/);
+  assert.doesNotMatch(drift.stderr, /测试作答|内部备注/);
+  assert.equal(drift.stdout, '');
+  s.sheet.format = 9;
+  writeFileSync(s.reviews, JSON.stringify(s.sheet));
+  assert.match(merged(s, p).stderr, /复核表格式/);
 });
