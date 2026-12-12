@@ -1,3 +1,5 @@
+import { limitDefaults, policyDefaults } from '../server/agent-defaults.ts';
+
 // Compare the policies that would come back, even when an audit event is
 // missing or multiple edits cancel each other out. No identity strings,
 // credentials or audit detail leave SQL. These are policy differences,
@@ -96,8 +98,70 @@ function* publications(db) {
     ORDER BY b.id,n.id`).iterate();
 }
 
+// A membership loss may result from leaving the space, or from an edit
+// logged only as chat.update. A denial outlives removal and re-adding.
+function* chatRules(db) {
+  if (!columns(db, 'prior', 'chats').size) return;
+  if (!columns(db, 'recent', 'chats').size) throw new Error('较新快照缺少群聊表');
+  yield* db.prepare(`SELECT b.tenant_id,b.space_id,b.id AS chat_id,b.creator_id AS target_id,
+      'chat_leader' AS access_type,'transferred' AS change
+    FROM prior.chats b JOIN recent.chats n USING(tenant_id,space_id,id)
+    JOIN prior.chat_members m ON m.chat_id=b.id AND m.user_id=b.creator_id
+    WHERE b.creator_id<>n.creator_id ORDER BY b.id`).iterate();
+  yield* db.prepare(`SELECT b.tenant_id,b.space_id,b.chat_id,b.user_id AS target_id,
+      'chat_member' AS access_type,'removed' AS change
+    FROM prior.chat_members b LEFT JOIN recent.chat_members n USING(tenant_id,space_id,chat_id,user_id)
+    WHERE n.user_id IS NULL ORDER BY b.chat_id,b.user_id`).iterate();
+  yield* db.prepare(`SELECT b.tenant_id,b.space_id,b.chat_id,b.agent_id AS resource_id,
+      'chat_agent' AS access_type,'removed' AS change
+    FROM prior.chat_agents b LEFT JOIN recent.chat_agents n USING(tenant_id,space_id,chat_id,agent_id)
+    WHERE n.agent_id IS NULL ORDER BY b.chat_id,b.agent_id`).iterate();
+  yield* db.prepare(`SELECT n.tenant_id,n.space_id,n.chat_id,n.agent_id AS resource_id,n.user_id AS target_id,
+      'chat_run' AS access_type,'denied' AS change
+    FROM recent.chat_denials n JOIN prior.chat_agents a USING(tenant_id,space_id,chat_id,agent_id)
+    JOIN prior.chat_members m USING(tenant_id,space_id,chat_id,user_id)
+    LEFT JOIN prior.chat_denials b USING(tenant_id,space_id,chat_id,agent_id,user_id)
+    WHERE b.user_id IS NULL ORDER BY n.chat_id,n.agent_id,n.user_id`).iterate();
+}
+
+// A new limit is significant even when the old policy row was absent.
+// Compare a fixed list of flags and ceilings. lock_config has reversed
+// polarity, and restoration always forcibly disables the space model.
+function* agentRules(db, perAgent) {
+  const table = perAgent ? 'agent_limits' : 'agent_policies';
+  const key = perAgent ? 'resource_id' : 'space_id';
+  const prior = columns(db, 'prior', table);
+  if (!prior.size) return;
+  const recent = columns(db, 'recent', table);
+  if (!recent.size) throw new Error('较新快照缺少 Agent 权限表');
+  const defaults = perAgent ? limitDefaults : policyDefaults;
+  const fields = Object.keys(defaults).filter(name => name !== 'version' && (perAgent || name !== 'allow_model'));
+  const comparisons = fields.map(name => {
+    const fallback = Number(defaults[name]);
+    const before = prior.has(name) ? 'coalesce(b.' + name + ',' + fallback + ')' : fallback;
+    const after = recent.has(name) ? 'n.' + name : fallback;
+    const operator = name === 'lock_config' ? '<' : '>';
+    return before + operator + after + ' AS ' + name;
+  });
+  const scope = perAgent ? 'resources' : 'spaces';
+  const rows = db.prepare(`SELECT n.tenant_id,${perAgent ? 's.space_id,n.resource_id' : 'n.space_id'},
+      b.version AS backup_version,n.version AS latest_version,${comparisons.join(',')}
+    FROM recent.${table} n JOIN prior.${scope} s ON (s.tenant_id,s.id)=(n.tenant_id,n.${key})
+    LEFT JOIN prior.${table} b ON (b.tenant_id,b.${key})=(n.tenant_id,n.${key})
+    ORDER BY n.${key}`).iterate();
+  for (const row of rows) {
+    const relaxed = fields.filter(name => row[name]);
+    if (!relaxed.length) continue;
+    for (const name of fields) delete row[name];
+    yield { ...row, access_type: perAgent ? 'agent_limits' : 'agent_policy', change: 'relaxed', relaxed };
+  }
+}
+
 export function* restoredAccess(db) {
   yield* accounts(db);
   yield* localRules(db);
   yield* publications(db);
+  yield* chatRules(db);
+  yield* agentRules(db, false);
+  yield* agentRules(db, true);
 }

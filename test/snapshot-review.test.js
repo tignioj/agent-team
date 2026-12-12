@@ -286,3 +286,64 @@ test('核对旧登录方式和单点绑定时只列标识，无审计行时也�
   assert.doesNotMatch(raw, /@|provider|private|subject|hidden|fixture|hash|password/);
   assert.deepEqual(raw.trim().split('\n').map(line => JSON.parse(line).change), ['login_changed','identity_changed']);
 });
+
+test('恢复清单按群区分移除的成员和 Agent、群主交接和新限制，忽略改名与暂时限制', async t => {
+  const { path } = await instance(t);
+  const { db, owner, editor, viewer, request, root, agent, kb, create } = await workspace(t, 'review-groups');
+  const other = await create('agent', '内部流程', { sources: [{ id: kb.id, version: 2 }] });
+  const roster = { name: '讨论组', member_ids: [viewer.id,editor.id], agent_ids: [agent.id,other.id] };
+  const url = root + '/chats';
+  const a = await request(owner, 'POST', url, roster);
+  const b = await request(owner, 'POST', url, { ...roster, name: '小组' });
+  const before = path + '.before', latest = path + '.latest';
+  await backup(db, before);
+  await request(owner, 'PUT', url + '/' + a.id + '/leader', { version: 1, user_id: editor.id });
+  const denial = { user_id: editor.id, agent_id: agent.id, allowed: false };
+  await request(owner, 'PUT', url + '/' + a.id + '/access', { version: 2, ...denial });
+  await request(owner, 'PUT', url + '/' + a.id, { version: 3, name: '试点团队', member_ids: [editor.id], agent_ids: [agent.id] });
+  await request(owner, 'PUT', url + '/' + b.id, { version: 1, ...roster, name: '另一团队' });
+  await request(owner, 'PUT', url + '/' + b.id + '/access', { version: 2, ...denial });
+  await request(owner, 'PUT', url + '/' + b.id + '/access', { version: 3, ...denial, allowed: true });
+  const c = await request(owner, 'POST', url, roster);
+  await request(owner, 'PUT', url + '/' + c.id + '/access', { version: 1, ...denial });
+  await backup(db, latest);
+  assert.equal((await review(before, latest, path)).counts.restored_access, 4);
+  const raw = await readFile(path, 'utf8');
+  assert.doesNotMatch(raw, /内部流程|讨论组|小组|团队/);
+  const rows = raw.trim().split('\n').map(line => JSON.parse(line)).filter(row => row.kind === 'restored_access');
+  assert.deepEqual(rows.map(row => [row.chat_id, row.access_type, row.target_id, row.resource_id]), [
+    [a.id,'chat_leader',owner.id,undefined], [a.id,'chat_member',viewer.id,undefined],
+    [a.id,'chat_agent',undefined,other.id], [a.id,'chat_run',editor.id,agent.id],
+  ]);
+});
+
+test('核对 Agent 旧默认值、单独上限及配置锁，只标出回退时放宽的开关与配额', async t => {
+  const { path } = await instance(t);
+  const { db, request, owner, root, agent, create, kb } = await workspace(t, 'review-limits');
+  const existing = await create('agent', '保密 Agent', { sources: [{ id: kb.id, version: 2 }] });
+  const set = (resource, settings) => request(owner, 'PUT', '/resources/' + resource.id + '/agent-limits', settings);
+  const policy = settings => request(owner, 'PUT', root + '/agent-policy', settings);
+  await policy({ version: 0, allow_model: true, per_member: 5 });
+  await set(existing, { version: 0, enabled: false, daily: 2 });
+  const before = path + '.before', latest = path + '.latest';
+  await backup(db, before);
+  await set(agent, { version: 0, lock_config: true, allow_file: false, allow_script: false, daily: 12 });
+  await set(existing, { version: 1, enabled: true, daily: 3 });
+  await policy({ version: 1, per_member: 3, allow_model: false, enabled: false });
+  const added = await create('agent', '新增 Agent', { sources: [{ id: kb.id, version: 2 }] });
+  await set(added, { version: 0, enabled: false });
+  await backup(db, latest);
+  assert.equal((await review(before, latest, path)).counts.restored_access, 2);
+  const rows = (await readFile(path, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    .filter(row => row.kind === 'restored_access');
+  assert.deepEqual(rows.map(row => [row.access_type,row.resource_id,row.backup_version,row.relaxed]), [
+    ['agent_policy',undefined,1,['enabled','per_member']],
+    ['agent_limits',agent.id,null,['lock_config','allow_file','allow_script','daily']],
+  ]);
+  const legacy = new DatabaseSync(before);
+  try {
+    legacy.exec('ALTER TABLE agent_limits DROP COLUMN allow_script; ALTER TABLE agent_policies DROP COLUMN daily_model_calls;');
+  } finally { legacy.close(); }
+  assert.equal((await review(before, before)).counts.restored_access, 0);
+  assert.equal((await review(before, latest)).counts.restored_access, 2);
+});

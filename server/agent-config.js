@@ -6,11 +6,8 @@ import { registerOffers } from './skill-offers.js';
 import { selectable, validateTools } from './tool-config.js';
 import { bindings, parameters, renderSkill } from '../shared/skills.ts';
 import { parseAliases } from '../shared/search-aliases.ts';
+import { limitDefaults, policyDefaults } from './agent-defaults.ts';
 
-const defaults = {
-  version: 0, enabled: true, allow_model: false, allow_file: true, allow_app: true,
-  daily: 200, per_member: 50, concurrent: 4, max_results: 8, daily_model_calls: 20000,
-};
 const flags = ['enabled', 'allow_model', 'allow_file', 'allow_app'];
 const ceilings = { daily: 10000, per_member: 10000, concurrent: 16, max_results: 12, daily_model_calls: 20000 };
 
@@ -28,7 +25,7 @@ function membership(req, roles) {
 export function policy(tenant, space) {
   const row = db.prepare(`SELECT version, enabled, allow_model, allow_file, allow_app,
     daily, per_member, concurrent, max_results, daily_model_calls FROM agent_policies WHERE tenant_id=? AND space_id=?`).get(tenant, space);
-  if (!row) return defaults;
+  if (!row) return { ...policyDefaults };
   for (const flag of flags) row[flag] = !!row[flag];
   return row;
 }
@@ -63,8 +60,7 @@ const limitFlags = ['enabled', 'lock_config', 'allow_read', 'allow_model', 'allo
 export function agentLimits(tenant, resourceId) {
   const row = db.prepare(`SELECT version, enabled, lock_config, allow_read, allow_model, allow_file, allow_app, allow_script, daily
     FROM agent_limits WHERE tenant_id=? AND resource_id=?`).get(tenant, resourceId);
-  if (!row) return { version: 0, enabled: true, lock_config: false, allow_read: true,
-    allow_model: true, allow_file: true, allow_app: true, allow_script: true, daily: 10000 };
+  if (!row) return { ...limitDefaults };
   for (const key of limitFlags) row[key] = !!row[key];
   return row;
 }
