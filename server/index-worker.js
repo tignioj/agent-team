@@ -1,3 +1,5 @@
+import { parentPort } from 'node:worker_threads';
 import { startIndexing } from './indexing.js';
 
-startIndexing();
+const stop = startIndexing();
+parentPort.once('message', stop);

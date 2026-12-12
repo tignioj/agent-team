@@ -1,17 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { upgradeSources } from './source-upgrade.js';
+import { databasePath } from './database-path.js';
 
-const path = process.env.DB_PATH || 'data/team.sqlite';
-export { path as databasePath };
-if (path !== ':memory:') {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  try { closeSync(openSync(path, 'wx', 0o600)); }
-  catch (error) { if (error.code !== 'EEXIST') throw error; }
-}
-export const db = new DatabaseSync(path);
+export { databasePath };
+export const db = new DatabaseSync(databasePath);
 db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
 
 export function initialize() {

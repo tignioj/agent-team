@@ -9,11 +9,11 @@ import { join } from 'node:path';
 export async function instance(t) {
   const dir = await mkdtemp(join(tmpdir(), 'agent-team-test-'));
   let child;
-  async function stop() {
+  async function stop(signal = 'SIGTERM') {
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
     const closed = once(child, 'exit');
-    child.kill();
-    await closed;
+    child.kill(signal);
+    return await closed;
   }
   t.after(async () => {
     await stop();

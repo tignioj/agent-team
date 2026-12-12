@@ -74,6 +74,7 @@ export function processNextIndex() {
 }
 
 export function startIndexing() {
+  let timer;
   function poll() {
     let more = false;
     try {
@@ -81,7 +82,8 @@ export function startIndexing() {
     } catch (err) {
       console.error('知识库后台任务失败', err);
     }
-    setTimeout(poll, more ? 10 : 750);
+    timer = setTimeout(poll, more ? 10 : 750);
   }
   poll();
+  return () => clearTimeout(timer);
 }
