@@ -60,7 +60,7 @@ function save(req) {
   }
   const name = requiredText(body.name, '群聊名称');
   const available = options(req);
-  if (current && body.roster_version !== undefined) {
+  if (current && (body.roster_version !== undefined || body.remove_inactive === true)) {
     const visible = new Set(available.agents.map(a => a.id));
     const agentIds = db.prepare('SELECT agent_id FROM chat_agents WHERE chat_id=?').all(current.id)
       .map(row => row.agent_id).filter(key => visible.has(key));
@@ -76,7 +76,12 @@ function save(req) {
   if (current) {
     db.prepare(`UPDATE chats SET name=?, version=version+1, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
       WHERE id=?`).run(name, key);
-    db.prepare('DELETE FROM chat_members WHERE chat_id=?').run(key);
+    // Disabled accounts are absent from the picker. A rename or Agent
+    // edit must not remove them as a side effect. Only an explicit choice
+    // with a current roster version may remove those memberships.
+    db.prepare(`DELETE FROM chat_members WHERE chat_id=? AND (? OR EXISTS
+      (SELECT 1 FROM users u WHERE u.id=chat_members.user_id AND u.active=1))`)
+      .run(key, Number(body.remove_inactive === true));
     // Preserve Agents hidden from this editor by individual resource restrictions.
     db.prepare('DELETE FROM chat_agents WHERE chat_id=? AND agent_id IN (SELECT value FROM json_each(?))')
       .run(key, JSON.stringify(available.agents.map(a => a.id)));
@@ -153,7 +158,11 @@ function detail(req) {
       denied_ids: chat.can_set_access ? participants.filter(m => m.role !== 'owner' && deniedIds.has(m.id)).map(m => m.id) : [] });
   }
   const reader = messagesFor(req, visible);
-  if (chat.can_manage) chat.roster_version = rosterVersion(chat, participants, agents.map(a => a.id));
+  if (chat.can_manage) {
+    chat.roster_version = rosterVersion(chat, participants, agents.map(a => a.id));
+    chat.inactive_count = db.prepare(`SELECT count(*) AS n FROM chat_members m JOIN users u ON m.user_id=u.id
+      WHERE m.chat_id=? AND u.active=0`).get(chat.id).n;
+  }
   return { ...chat, members: participants, agents, tasks: taskList(req, chat, agents, reader), ...history(req, reader) };
 }
 

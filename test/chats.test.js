@@ -264,3 +264,40 @@ test('历史引用异常只隔离关联消息和待办，合法旧格式仍可�
   await call(owner.cookie, 'PUT', '/resources/' + kb.id + '/members/' + editor.id, { access: 'none', version: 0 });
   await bad();
 });
+
+test('停用只暂停群资格，改名不静默移除，重新启用会阻止按旧收件范围发信', async t => {
+  const { db, call, owner, editor, viewer, root, chat, group, detail, send } = await fixture(t, 'inactive-roster');
+  const isolation = root + '/' + (await call(owner.cookie, 'POST', root, { name: '其他群' })).id;
+  const account = (version, active) => call(owner.cookie, 'PATCH', '/users/' + viewer.id, { version, active });
+  await account(1, false);
+  const suspended = await detail(owner);
+  assert.equal(suspended.inactive_count, 1);
+  assert.equal(suspended.version, 2);
+  assert.equal((await detail(editor)).inactive_count, undefined);
+  assert.doesNotMatch(JSON.stringify(suspended), /inactive-roster-viewer/);
+  assert.equal(suspended.members.length, 2);
+  const save = { ...group, version: 2, member_ids: [editor.id], name: '已改名', roster_version: suspended.roster_version };
+  await call(owner.cookie, 'PUT', chat, save);
+  const inactive = await detail(owner);
+  assert.equal(inactive.inactive_count, 1);
+  assert.equal(inactive.members.length, 2);
+  await account(2, false);
+  assert.equal((await detail(owner)).version, 3);
+  await account(3, true);
+  await send(editor, { content: '旧范围的草稿', chat_version: 3 }, 409);
+  const enabled = await detail(owner);
+  assert.equal(enabled.version, 4);
+  assert.equal(enabled.members.length, 3);
+  assert.equal(enabled.messages.length, 0);
+  assert.equal((await call(owner.cookie, 'GET', isolation)).version, 1);
+  await account(4, false);
+  const again = await detail(owner);
+  await call(owner.cookie, 'PUT', chat, { ...save, remove_inactive: true, version: 5 }, 409);
+  await call(owner.cookie, 'PUT', chat, { ...save, remove_inactive: true, version: 5, roster_version: undefined }, 409);
+  await call(owner.cookie, 'PUT', chat, { ...save, remove_inactive: true, version: 5, roster_version: again.roster_version });
+  assert.equal((await detail(owner)).inactive_count, 0);
+  await account(5, true);
+  assert.equal((await detail(owner)).members.length, 2);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM chat_members WHERE chat_id=? AND user_id=?')
+    .get(chat.split('/').at(-1), viewer.id).n, 0);
+});

@@ -179,7 +179,14 @@ export default function registerAccounts(app) {
     checkVersion(user, req.body.version);
     if (typeof req.body.active !== 'boolean') fail(400, '请指定账号状态');
     const active = Number(req.body.active);
-    if (active !== user.active) cancelInvalidTransfers(req, userId, active);
+    if (active !== user.active) {
+      cancelInvalidTransfers(req, userId, active);
+      // A different live audience invalidates stale edits and work that
+      // was started for the previous set of recipients, even after re-enable.
+      db.prepare(`UPDATE chats SET version=version+1 WHERE tenant_id=? AND id IN
+        (SELECT chat_id FROM chat_members WHERE tenant_id=? AND user_id=?)`)
+        .run(req.user.tenant_id, req.user.tenant_id, userId);
+    }
     db.prepare('UPDATE users SET active=?, version=version+1 WHERE id=?').run(active, userId);
     if (!active) {
       db.prepare('DELETE FROM sessions WHERE user_id=?').run(userId);

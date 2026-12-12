@@ -192,3 +192,111 @@ test('创建群聊时已选成员离开空间，明确移除失效选择后才�
   const rooms = await api(owner, 'GET', root + '/chats');
   assert.equal(rooms[0].member_count, 1);
 });
+
+test('停用成员默认保留，草稿遇到接收人变化后需要核对，移除停用成员须显式选择', { timeout: 30000 }, async t => {
+  const { owner, admin, newPage, a, root, api, post } = await fixture(t);
+  const third = await newPage();
+  const invitation = await post(admin, '/invitations', { email: 'recipient@example.test' });
+  const person = await post(third, '/invitations/accept', { token: invitation.token, name: '协作丙', password: 'only-for-test-4321' });
+  await post(owner, root + '/members', { user_id: person.id, role: 'editor' });
+  const chat = await post(owner, root + '/chats', { name: '接收范围', member_ids: [a.id, person.id], agent_ids: [] });
+  const path = root + '/chats/' + chat.id;
+  const account = (version, active) => api(admin, 'PATCH', '/users/' + person.id, { active, version });
+  await account(1, false);
+  await owner.setViewportSize({ width: 390, height: 844 });
+  await owner.goto('/');
+  await button(owner, '打开导航').click();
+  await button(owner, '群聊').click();
+  const dialog = owner.getByRole('dialog');
+  const edit = async () => {
+    await button(owner, '成员与权限').click();
+    await button(dialog, '编辑群聊').click();
+    await dialog.getByText(/另有 1 位已停用成员/).waitFor();
+    assert.doesNotMatch(await dialog.textContent(), /协作丙|recipient/);
+  };
+  const remove = dialog.getByRole('checkbox', { name: '保存时移除全部已停用成员' });
+  await edit();
+  assert.equal(await remove.isChecked(), false);
+  await dialog.getByLabel('群聊名称').fill('更新群名');
+  await button(dialog, '保存更改').click();
+  await owner.getByRole('heading', { name: '更新群名' }).waitFor();
+  const draft = owner.getByRole('textbox', { name: '发送群消息' });
+  const send = button(owner, '发送');
+  const confirm = button(owner, '按当前成员继续');
+  const focus = async () => owner.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await draft.fill('两人范围内的草稿');
+  await owner.route('**/api' + path + '/messages', async route => {
+    await account(2, true);
+    await route.continue();
+  }, { times: 1 });
+  const rejected = owner.waitForResponse(r => r.url().endsWith(path + '/messages'));
+  await send.click();
+  assert.equal((await rejected).status(), 409);
+  await owner.getByText(/群成员已变化，当前 3 人/).waitFor();
+  assert.equal(await send.isDisabled(), true);
+  assert.equal(await draft.inputValue(), '两人范围内的草稿');
+  await draft.press('Control+Enter');
+  assert.equal((await api(owner, 'GET', path)).messages.length, 0);
+  await button(owner, '查看名单').click();
+  await dialog.getByText('recipient@example.test').waitFor();
+  await button(dialog, '关闭').click();
+  await account(3, false);
+  await focus();
+  await owner.getByText(/群成员已变化，当前 2 人/).waitFor();
+  assert.equal(await send.isDisabled(), true);
+  if (process.env.BROWSER_SCREENS) await owner.screenshot({ path: 'output/playwright/chat-audience.png' });
+  await confirm.click();
+  assert.equal(await send.isEnabled(), true);
+  await edit();
+  await remove.check();
+  await button(dialog, '保存更改').click();
+  await dialog.waitFor({ state: 'detached' });
+  await account(4, true);
+  await focus();
+  assert.equal((await api(owner, 'GET', path)).members.length, 2);
+  await draft.fill('修订后的消息');
+  await send.click();
+  await owner.getByRole('log').getByText('修订后的消息').waitFor();
+  assert.equal((await api(owner, 'GET', path)).messages.length, 1);
+});
+
+test('等待模型回复时原群成员恢复可见，回复不会投递到变更后的群', { timeout: 20000 }, async t => {
+  const arrived = Promise.withResolvers(), resume = Promise.withResolvers();
+  const { owner, admin, a, root, api, post, local, kb, newPage, calls, base } = await modelWorkspace(t, async () => {
+    arrived.resolve();
+    await resume.promise;
+    return '待核实结果 [1]';
+  });
+  const third = await newPage();
+  const invitation = await post(admin, '/invitations', { email: 'inactive@example.test' });
+  const other = await post(third, '/invitations/accept', { token: invitation.token, name: '协作丙', password: 'only-for-test-4321' });
+  await post(owner, root + '/members', { user_id: other.id, role: 'editor' });
+  const agent = await post(owner, '/resources', { ...local, name: '政策问答', kind: 'agent', content: '',
+    agent: { engine: 'model', sources: [{ id: kb.id, version: 2 }] } });
+  const chat = await post(owner, root + '/chats', { name: '小组', member_ids: [a.id,other.id], agent_ids: [agent.id] });
+  const path = root + '/chats/' + chat.id;
+  await api(admin, 'PATCH', '/users/' + other.id, { version: 1, active: false });
+  await owner.goto(base);
+  await button(owner, '群聊').click();
+  await owner.getByLabel('发送方式').selectOption({ label: '@政策问答' });
+  const draft = owner.getByLabel('输入任务说明');
+  await draft.fill('核对');
+  await owner.getByLabel('检索关键词').fill('保修');
+  const consent = owner.getByLabel(/允许将本次任务/);
+  await consent.check();
+  const pending = owner.waitForResponse(r => r.url().endsWith(path + '/messages'));
+  await button(owner, '发送并运行').click();
+  try {
+    await Promise.race([pending.then(() => assert.fail('请求提前结束')),arrived.promise]);
+    await api(admin, 'PATCH', '/users/' + other.id, { version: 2, active: true });
+  } finally { resume.resolve(); }
+  const result = await pending;
+  assert.equal(result.status(), 409);
+  assert.equal(result.request().postDataJSON().chat_version, 2);
+  await button(owner, '按当前成员继续').click();
+  assert.equal(await consent.isChecked(), false);
+  assert.equal(await draft.inputValue(), '核对');
+  assert.equal(await button(owner, '发送并运行').isDisabled(), true);
+  assert.equal(calls.length, 1);
+  assert.deepEqual((await api(owner, 'GET', path)).messages, []);
+});

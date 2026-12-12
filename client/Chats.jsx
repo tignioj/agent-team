@@ -39,9 +39,11 @@ function ChatRoster({ base, room, me, close, saved, name, setName, refresh }) {
   const options = useChatData(base + '/options', 15000);
   const [members, setMembers] = useState(() => room ? room.members.map(m => m.id) : [me]);
   const [agents, setAgents] = useState(() => room ? room.agents.map(a => a.id) : []);
+  const [removeInactive, setRemoveInactive] = useState(false);
   const [search, setSearch] = useState('');
   async function save() {
-    const body = { name, member_ids: members, agent_ids: agents, version: room?.version, roster_version: room?.roster_version };
+    const body = { name, member_ids: members, agent_ids: agents, version: room?.version, roster_version: room?.roster_version,
+      ...(removeInactive && { remove_inactive: true }) };
     try {
       const result = await api(room ? base + '/' + room.id : base, { method: room ? 'PUT' : 'POST', body });
       saved(result.id);
@@ -74,6 +76,11 @@ function ChatRoster({ base, room, me, close, saved, name, setName, refresh }) {
     <label className="field">群聊名称<input required autoFocus name="name" value={name} onChange={e => setName(e.target.value)}
       maxLength={80} placeholder="例如，项目讨论组" /></label>
     {options.error && <Loading state={options} />}
+    {room?.inactive_count > 0 && <div className="chat-guard small-text">
+      另有 {room.inactive_count} 位已停用成员。默认保留群资格，账号重新启用后可查看历史消息。
+      <label className="row"><input type="checkbox" checked={removeInactive}
+        onChange={e => setRemoveInactive(e.target.checked)} />保存时移除全部已停用成员</label>
+    </div>}
     {missing && <div role="alert" className="chat-guard">部分已选成员或 Agent 不再可用。
       <button type="button" className="text-btn" onClick={() => {
         setMembers(members.filter(id => memberIds.has(id)));
@@ -151,6 +158,8 @@ function ChatMembers({ room, path, refresh, edit, close }) {
       {error && <p className="error" role="alert">{error}</p>}
       <section>
         <strong>群成员 · {room.members.length}</strong>
+        <p className="muted small-text">{room.inactive_count > 0 && '另有 ' + room.inactive_count + ' 位已停用成员。'}
+          新加入和重新启用的群成员可以查看历史消息，引用资料仍按个人权限显示。</p>
         {room.members.map(m => <div key={m.id} className="row chat-person">
           <Avatar name={m.name} />
           <div>{m.name} <small className="muted">{roleNames[m.role]}{m.id === room.creator_id && ' · 群主'}</small><small className="muted">{m.email}</small></div>
@@ -221,7 +230,7 @@ function Transcript({ room, me, spaceId, earlier, older, latest, forceScroll, qu
 
 const agentKey = a => a.id + '/' + a.version + (a.sandbox ? '/' + a.sandbox.version : '');
 
-export function ChatComposer({ room, path, sent, hidden, quote, lostQuote, clearQuote }) {
+export function ChatComposer({ room, path, sent, hidden, quote, lostQuote, clearQuote, showMembers, refresh }) {
   const [target, setTarget] = useState('');
   const [sandbox, setSandbox] = useState(false);
   const [text, setText] = useState('');
@@ -235,14 +244,24 @@ export function ChatComposer({ room, path, sent, hidden, quote, lostQuote, clear
   const scriptOnly = agent?.sources_count === 0;
   const runScript = !!agent?.sandbox && (scriptOnly || sandbox);
   const blocked = target && (!agent?.can_run || (sandbox && !agent?.sandbox) || (scriptOnly && !runScript));
+  // A background poll can advance room.version before the sender sees
+  // the new recipients. Keep the original draft scope until acknowledged.
+  const audience = (room.members ?? []).map(member => member.id).sort().join(',');
+  const [accepted, setAccepted] = useState(audience);
+  const drafting = !!(text || keyword || quote || lostQuote);
+  const changed = drafting && audience !== accepted;
+  useLayoutEffect(() => {
+    if (!drafting) setAccepted(audience);
+    else if (changed) setAccepted(null);
+  }, [audience, changed, drafting]);
   useLayoutEffect(() => {
     setInclude(false);
     setConsent(false);
-  }, [quote?.id, lostQuote, target, sandbox, blocked, room.version]);
+  }, [quote?.id, lostQuote, target, sandbox, blocked, room.version, audience]);
   const limit = !agent ? 4000 : model ? 1000 : runScript ? 8000 : 80;
   const prompt = !agent ? '发送群消息' : model ? (runScript ? '描述需要用 Python 完成的任务' : '输入任务说明')
     : runScript ? '输入 Python 脚本，例如 print(sum(range(10)))' : '输入检索关键词，例如「保修期」';
-  const unavailable = !!(busy || blocked || lostQuote);
+  const unavailable = !!(busy || blocked || lostQuote || changed);
   const ready = !unavailable && !!text.trim() && text.length <= limit && (!model || consent);
 
   async function send(event) {
@@ -270,11 +289,22 @@ export function ChatComposer({ room, path, sent, hidden, quote, lostQuote, clear
       setText('');
       setKeyword('');
       sent();
-    } catch (err) { setError(err.message); }
+    } catch (err) {
+      setError(err);
+      if ([403,409].includes(err.status)) refresh?.();
+    }
     finally { setBusy(false); }
   }
 
   return <form className="chat-composer" hidden={hidden} onSubmit={send}>
+    {changed && <div className="chat-guard small-text" role="alert">
+      群成员已变化，当前 {room.members.length} 人。请核对接收范围和草稿内容。
+      <div className="row">
+        <button type="button" className="text-btn" onClick={showMembers}>查看名单</button>
+        <button type="button" className="text-btn" disabled={busy}
+          onClick={() => { setAccepted(audience); setError(''); }}>按当前成员继续</button>
+      </div>
+    </div>}
     {(quote || lostQuote) && <div className="row between chat-quote">
       {lostQuote ? <span className="error" role="alert">引用已失效，请重新选择消息，或取消引用并核对草稿后发送。</span>
         : <span>{quote.name} · {quote.content.slice(0, 100)}</span>}
@@ -312,7 +342,8 @@ export function ChatComposer({ room, path, sent, hidden, quote, lostQuote, clear
       同时把引用的消息发给模型作为背景（最多 4000 字）</label>}
     {model && <label className="row chat-consent"><input type="checkbox" required checked={consent} disabled={unavailable}
       onChange={e => setConsent(e.target.checked)} />{runScript ? '允许将任务发送至模型服务并在沙箱中执行生成的 Python 脚本' : '允许将本次任务和命中资料发送至模型服务'}</label>}
-    {(blocked || error) && <p className="error" role="alert">{blocked ? '当前无法调用此 Agent，请重新选择。' : error}</p>}
+    {(blocked || (error && !(changed && error.status === 409))) &&
+      <p className="error" role="alert">{blocked ? '当前无法调用此 Agent，请重新选择。' : error.message}</p>}
     <div className="row between chat-send">
       <small className="muted"><span>Ctrl / ⌘ + Enter 发送</span></small>
       <div className="row"><small className={text.length > limit ? 'red-text' : 'muted'}>{text.length} / {limit}</small>
@@ -361,7 +392,8 @@ function ChatRoom({ base, id, me, spaceId, updated, notify, openArtifact, revisi
       <Transcript key={page} room={room} me={me} spaceId={spaceId} forceScroll={forceScroll} earlier={history.length > 0}
         quote={quote} task={messageId => setDialog({ tasks: true, messageId })}
         older={before => setHistory(before ? [...history, before] : history.slice(0, -1))} latest={() => setHistory([])} />}
-    <ChatComposer hidden={history.length > 0 || state.path !== page} room={room} path={path} quote={quoted} lostQuote={lostQuote} clearQuote={() => quote(null)} sent={() => {
+    <ChatComposer hidden={history.length > 0 || state.path !== page} room={room} path={path} quote={quoted} lostQuote={lostQuote}
+      showMembers={() => setDialog('members')} refresh={state.refresh} clearQuote={() => quote(null)} sent={() => {
       quote(null);
       forceScroll.current = true;
       setHistory([]);
