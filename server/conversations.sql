@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS conversation_turns (
   keywords TEXT NOT NULL,
   answer TEXT NOT NULL,
   evidence TEXT NOT NULL CHECK(json_valid(evidence)),
+  turn_digest TEXT CHECK(turn_digest IS NULL OR length(turn_digest)=64),
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (conversation_id, ordinal)
 ) STRICT;

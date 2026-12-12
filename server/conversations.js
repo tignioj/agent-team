@@ -6,6 +6,7 @@ import { queryTerms, rankPassages } from './retrieval.ts';
 import { chunkSize, split } from './indexing.js';
 import { readResult } from './tool-config.js';
 import { pollingView } from './revalidated-view.js';
+import { turnDigest, turnReader } from './conversation-records.js';
 
 function memoryList(user, space_id) {
   const member = activeMember(user, { space_id, shared_id: null });
@@ -53,7 +54,7 @@ function scopeFor(req) {
   if (!config?.sources.length) fail(409, '此 Agent 暂未配置问答能力');
   executionScope(req.user, path, resource, config);
   if (req.method === 'POST') checkVersion(resource, req.body.version);
-  return { path, resource };
+  return { path, resource, config };
 }
 
 function listThreads(user, { path, resource }) {
@@ -115,15 +116,15 @@ function readThread(user, scope, key, revision) {
   const thread = listThreads(user, scope).find(row => row.id === key);
   if (!thread) fail(404, '对话不存在或不适用于此版本');
   if (revision !== undefined) checkVersion(thread, revision);
-  const rows = db.prepare(`SELECT ordinal,question,keywords,answer,evidence,created_at FROM conversation_turns
-    WHERE conversation_id=? ORDER BY ordinal`).all(key);
+  const rows = turnReader(db)(key, thread.version, scope.config.sources, scope.path.shared_id);
+  if (!rows) fail(409, '对话记录异常，已暂停读取，请联系管理员核对备份');
   const memories = memoryList(user, scope.path.space_id);
   const cache = new Map();
   let blocked = false;
   // A later answer may paraphrase an earlier one. Protect the whole dependent
   // suffix even if the latest search happened to match a different document.
   const turns = rows.map(({ evidence, ...turn }) => {
-    const { inputs, memory_refs, extras, warnings, terms, retrieval } = JSON.parse(evidence);
+    const { inputs, memory_refs, extras, warnings, terms, retrieval } = evidence;
     const references = !blocked && readableInputs(user, scope.path, inputs, cache);
     if (!references || memory_refs.some(ref => !memories.some(m => m.id === ref.id && m.version === ref.version))) {
       blocked = true;
@@ -203,8 +204,11 @@ export function saveTurn(run, result) {
     extras: result.references.filter(ref => ref.extra),
     warnings: result.warnings, terms: run.terms ?? [run.q], retrieval: result.retrieval,
   };
-  db.prepare(`INSERT INTO conversation_turns(conversation_id,ordinal,run_id,question,keywords,answer,evidence)
-    VALUES (?,?,?,?,?,?,?)`).run(thread.id, thread.version, run.key, run.task, run.q ?? '', result.answer, JSON.stringify(evidence));
+  const turn = { conversation_id: thread.id, ordinal: thread.version, run_id: run.key,
+    question: run.task, keywords: run.q ?? '', answer: result.answer, evidence: JSON.stringify(evidence) };
+  db.prepare(`INSERT INTO conversation_turns(conversation_id,ordinal,run_id,question,keywords,answer,evidence,turn_digest)
+    VALUES ($conversation_id,$ordinal,$run_id,$question,$keywords,$answer,$evidence,$turn_digest)`)
+    .run({ ...turn, turn_digest: turnDigest(turn) });
   const changed = db.prepare(`UPDATE agent_conversations SET version=version+1, updated_at=CURRENT_TIMESTAMP
     WHERE id=? AND version=?`).run(thread.id, thread.version);
   if (!changed.changes) fail(409, '对话已更新，请刷新后再发送');

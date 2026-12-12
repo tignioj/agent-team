@@ -391,3 +391,71 @@ test('备份逐层核对群引用、原运行和文档修订，跨群同样的�
     assert.deepEqual(await readFile(file), before);
   }
 });
+
+test('个人对话的备份和恢复区分合法记忆移除、旧版记录和损坏的问答链', async t => {
+  const temp = await instance(t);
+  const { owner, editor, root, local, db, request, path, run: ask } = await workspace(t, 'snapshot-turns');
+  const notes = root + '/agent-memories';
+  const memory = await request(owner, 'POST', notes, { scope: 'space', title: '团队说明', content: '保修电话联系' });
+  const create = title => request(editor, 'POST', path + '/conversations', { ...local, version: 1, title });
+  const thread = await create('个人记录');
+  const first = await ask(editor, { conversation: thread, memory_refs: [memory] });
+  const next = await ask(editor, { conversation: first.conversation, q: '继续' });
+  const other = await create('其他对话');
+  const removed = await ask(editor, { conversation: await create('要删除的记录') });
+  await request(editor, 'DELETE', '/conversations/' + removed.conversation.id, removed.conversation);
+  await request(owner, 'DELETE', notes + '/' + memory.id, memory);
+  const good = temp.path + '.personal';
+  await backup(db, good);
+  assert.match((await cli(good, 'verify', good)).stdout, /个人对话/);
+  await cli(good, 'restore', good, good + '.restored');
+  const old = good + '.legacy';
+  await copyFile(good, old);
+  const before = new DatabaseSync(old);
+  try {
+    before.exec("ALTER TABLE conversation_turns DROP COLUMN turn_digest");
+    before.exec("UPDATE conversation_turns SET evidence=json_remove(evidence,'$.retrieval')");
+  } finally { before.close(); }
+  const original = await readFile(old);
+  assert.match((await cli(old, 'backup', old + '.saved')).stdout, /旧版数据库/);
+  await cli(old, 'restore', old + '.saved', old + '.restored');
+  assert.deepEqual(await readFile(old), original);
+  const restored = new DatabaseSync(old + '.restored', { readOnly: true });
+  try {
+    assert.equal(restored.prepare('SELECT count(*) n FROM conversation_turns WHERE conversation_id=? AND turn_digest IS NULL')
+      .get(thread.id).n, 2);
+  } finally { restored.close(); }
+  const bad = [
+    ['DELETE FROM conversation_turns WHERE run_id=?', first.id],
+    ['UPDATE conversation_turns SET ordinal=3 WHERE run_id=?', next.id],
+    ['UPDATE agent_conversations SET version=4 WHERE id=?', thread.id],
+    ['UPDATE agent_runs SET conversation_id=? WHERE id=?', other.id, first.id],
+    ['UPDATE agent_runs SET user_id=? WHERE id=?', owner.id, first.id],
+    ["UPDATE agent_runs SET status='failed' WHERE id=?", first.id],
+    ['UPDATE agent_runs SET hits=0 WHERE id=?', first.id],
+    ["UPDATE conversation_turns SET answer='替换回答' WHERE run_id=?", first.id],
+    ["UPDATE conversation_turns SET evidence=json_remove(evidence,'$.memory_refs[0]') WHERE run_id=?", first.id],
+    ["UPDATE conversation_turns SET turn_digest=NULL,evidence=json_set(evidence,'$.inputs[0].revision',99) WHERE run_id=?", next.id],
+    ["UPDATE conversation_turns SET turn_digest=NULL,evidence=json_set(evidence,'$.inputs[0].mode','read') WHERE run_id=?", next.id],
+  ];
+  for (const [index, [sql, ...args]] of bad.entries()) {
+    const file = good + '-broken-' + index;
+    await copyFile(good, file);
+    const copy = new DatabaseSync(file);
+    try {
+      assert.equal(copy.prepare(sql).run(...args).changes, 1);
+      assert.equal(copy.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+      assert.deepEqual(copy.prepare('PRAGMA foreign_key_check').all(), []);
+    } finally { copy.close(); }
+    const bytes = await readFile(file);
+    for (const command of [['verify', file], ['restore', file, temp.path]]) {
+      await assert.rejects(cli(file, ...command), err => {
+        assert.match(err.stderr, /个人对话/);
+        assert.doesNotMatch(err.stderr, /保修|团队说明|电话联系|替换回答|个人记录/);
+        return true;
+      });
+    }
+    await assert.rejects(stat(temp.path), { code: 'ENOENT' });
+    assert.deepEqual(await readFile(file), bytes);
+  }
+});

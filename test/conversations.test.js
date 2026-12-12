@@ -2,6 +2,79 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { workspace, enableModel } from './workspace.js';
 
+test('个人对话核对轮次、原运行和回答，损坏的记录拒绝读取和继续，旧记录仍按现有权限保护', async t => {
+  const { db, root, editor, owner, run, request, local, path, here } = await workspace(t, 'turn-integrity');
+  const note = await request(owner, 'POST', root + '/agent-memories',
+    { scope: 'space', title: '手册', content: '保修详情请致电' });
+  const thread = await request(editor, 'POST', path + '/conversations', { ...local, title: '已有对话', version: 1 });
+  const first = await run(editor, { conversation: thread, memory_refs: [note],
+    attachment: { name: '用户资料', content: '保修约定' } });
+  const second = await run(editor, { conversation: first.conversation, q: '继续' });
+  const read = status => request(editor, 'GET', path + '/conversations/' + thread.id + here, undefined, status);
+  assert.doesNotMatch(JSON.stringify(await read()), /valid_run|turn_digest|memory_refs|conversation_id|run_id/);
+  const original = db.prepare('SELECT * FROM conversation_turns WHERE run_id=?').get(first.id);
+  assert.match(original.turn_digest, /^[0-9a-f]{64}$/);
+  const reset = () => db.prepare(`UPDATE conversation_turns SET evidence=?,turn_digest=?,answer=? WHERE run_id=?`)
+    .run(original.evidence, original.turn_digest, original.answer, first.id);
+  const reject = async () => {
+    const result = await read(409);
+    assert.match(result.error, /对话记录异常/);
+    assert.doesNotMatch(JSON.stringify(result), /保修|用户资料|手册|致电/);
+    await run(editor, { conversation: second.conversation }, 409);
+  };
+  db.prepare("UPDATE conversation_turns SET answer='替换的问答' WHERE run_id=?").run(first.id);
+  await reject();
+  reset();
+  db.prepare("UPDATE conversation_turns SET evidence=json_set(evidence,'$.memory_refs[0].version',2) WHERE run_id=?").run(first.id);
+  await reject();
+  reset();
+  const evidence = JSON.parse(original.evidence);
+  for (const value of [null, [], { ...evidence, inputs: [] }, { ...evidence, memory_refs: [] },
+    { ...evidence, memory_refs: [null] }, { ...evidence, warnings: {} },
+    { ...evidence, terms: [{}] }, { ...evidence, retrieval: [null] },
+    { ...evidence, retrieval: [{ status: 'cited', references: [2], used: [2] }] },
+    { ...evidence, extras: [{ name: '替换', extra: 'tool', cited: true }, evidence.extras[1]] },
+    { ...evidence, inputs: [{ ...evidence.inputs[0], mode: 'read' }] }]) {
+    db.prepare('UPDATE conversation_turns SET turn_digest=NULL,evidence=? WHERE run_id=?').run(JSON.stringify(value), first.id);
+    await reject();
+  }
+  reset();
+  db.prepare("UPDATE conversation_turns SET turn_digest=NULL,evidence=json_remove(evidence,'$.retrieval') WHERE run_id=?")
+    .run(first.id);
+  assert.equal((await read()).turns[0].references.length, 3);
+  await request(owner, 'DELETE', root + '/agent-memories/' + note.id, note);
+  assert.ok((await read()).turns.every(row => row.restricted));
+  db.prepare('DELETE FROM conversation_turns WHERE run_id=?').run(first.id);
+  await reject();
+  assert.equal(db.prepare('SELECT count(*) AS n FROM agent_runs WHERE conversation_id=?').get(thread.id).n, 2);
+  await request(editor, 'DELETE', '/conversations/' + thread.id, second.conversation);
+});
+
+test('共享 Agent 对话沿用被授权的共享路径，原始本地绑定不能覆盖当前路径', async t => {
+  const { db, request, owner, editor, local, path, kb } = await workspace(t, 'turn-shared');
+  const receiver = await request(editor, 'POST', '/spaces', { name: '接收方' });
+  const hub = await request(owner, 'POST', '/hubs', { ...local, name: '服务协作' });
+  const join = '/hubs/' + hub.id + '/spaces/' + receiver.id;
+  await request(editor, 'POST', join + '/apply');
+  await request(owner, 'POST', join + '/approve', { version: 1 });
+  const shared = { space_id: receiver.id, shared_id: hub.id };
+  const grant = { shared_id: hub.id, access: 'read', resource_version: 1 };
+  await request(owner, 'POST', path + '/grants', { ...grant, can_run: true });
+  await request(owner, 'POST', '/resources/' + kb.id + '/grants',
+    { ...grant, resource_version: 2, can_search: true, can_read: false });
+  const thread = await request(editor, 'POST', path + '/conversations', { ...shared, title: '共享对话', version: 1 });
+  const result = await request(editor, 'POST', path + '/runs', { ...shared, version: 1, q: '保修', conversation: thread });
+  const read = status => request(editor, 'GET', path + '/conversations/' + thread.id + '?' + new URLSearchParams(shared), undefined, status);
+  const ref = (await read()).turns[0].references[0];
+  assert.equal(ref.shared_id, hub.id);
+  assert.equal(ref.can_read, false);
+  assert.match(ref.snippet, /保修/);
+  db.prepare("UPDATE conversation_turns SET turn_digest=NULL,evidence=json_set(evidence,'$.inputs[0].shared_id',NULL) WHERE run_id=?")
+    .run(result.id);
+  await read(409);
+  await request(editor, 'DELETE', '/conversations/' + thread.id, result.conversation);
+});
+
 test('临时问答不写历史，保存的对话版本隔离，附件和记忆须明确选用', async t => {
   const { db, request, root, owner, editor, viewer, path, local, run, here, kb } = await workspace(t, 'memory');
   const threads = path + '/conversations';

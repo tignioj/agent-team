@@ -61,8 +61,18 @@ export function snapshotFormat(db) {
     }
   }
   const evidenceDigests = columns('resources').has('evidence_digest');
-  const legacy = last < groups.length - 1 || !evidenceDigests || !columns('data_connections').has('policy_version') ||
-    !columns('agent_runs').has('binding_trial') || !columns('chat_tasks').has('pilot') || !columns('chat_task_events').has('return_category');
+  const turnDigests = columns('conversation_turns').has('turn_digest');
+  const runs = columns('agent_runs');
+  const bindingTrials = runs.has('binding_trial');
+  const linked = runs.has('conversation_id') && runs.has('tool_result_id');
+  // Before first startup the raw SQL tables can exist without the ALTERs.
+  // Existing conversations must never be upgraded past missing run links.
+  if (last >= 3 && !linked &&
+    db.prepare('SELECT 1 FROM agent_conversations UNION ALL SELECT 1 FROM conversation_turns UNION ALL SELECT 1 FROM agent_runs LIMIT 1').get()) {
+    throw new Error('个人对话缺少运行关联字段');
+  }
+  const legacy = last < groups.length - 1 || !linked || !evidenceDigests || !turnDigests || !columns('data_connections').has('policy_version') ||
+    !bindingTrials || !columns('chat_tasks').has('pilot') || !columns('chat_task_events').has('return_category');
   return { indexed: last >= 0, artifacts: last >= 1, chats: last >= 2, taskPlans: last >= 3, taskHistory: last >= 5,
-    cited: columns('artifact_citations').has('cited'), evidenceDigests, legacy };
+    conversations: last >= 3 && linked, turnDigests, bindingTrials, cited: columns('artifact_citations').has('cited'), evidenceDigests, legacy };
 }

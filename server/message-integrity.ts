@@ -1,4 +1,5 @@
-import { maxQueryLength } from './retrieval.ts';
+import { isInput, key, matchesSources, positive, sameInput } from './stored-inputs.ts';
+import type { Input } from './stored-inputs.ts';
 
 // Both readers select only provenance here. Never return private Agent
 // configuration, raw JSON or a nested message as a public response field.
@@ -15,34 +16,14 @@ interface MessageRow {
   id: number; reply_to: number | null; reply: number; inputs: string; lineage: string;
   valid_run: number | null; agent_id: string | null; hits: number | null; bindings: string | null;
 }
-interface Input {
-  id: string; version: number; mode: 'read' | 'search'; shared_id?: string | null;
-  document_id: string; revision: number; offset?: number; length?: number; cited?: boolean;
-}
 interface Guard { agents: string[]; inputs: Input[] }
 const empty: Guard = { agents: [], inputs: [] };
-const key = (s: unknown): s is string => typeof s === 'string' && s.length > 0 && s.length <= 80 &&
-  !s.includes('/') && !s.includes('\0');
-const positive = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
-const fields = ['id', 'version', 'mode', 'shared_id', 'document_id', 'revision', 'offset', 'length', 'cited'] as const;
-const allowed = new Set<string>(fields);
-
-function isInput(value: unknown): value is Input {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !allowed.has(k))) return false;
-  const { id, version, mode, shared_id, document_id, revision, offset, length, cited } = value as Partial<Input>;
-  return key(id) && positive(version) && (mode === 'read' || mode === 'search') && (shared_id == null || key(shared_id)) &&
-    key(document_id) && positive(revision) && (cited === undefined || typeof cited === 'boolean') &&
-    // Historical messages predate excerpt offsets and citation flags.
-    ((offset === undefined && length === undefined) ||
-      (typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0 && positive(length) && length <= maxQueryLength));
-}
-
 function matchesParent(value: unknown, parent: Guard) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const { agents, inputs } = value as Partial<Guard>;
   return Array.isArray(agents) && agents.length === parent.agents.length && agents.every((a, i) => a === parent.agents[i]) &&
     Array.isArray(inputs) && inputs.length === parent.inputs.length &&
-    inputs.every((ref, i) => isInput(ref) && fields.every(k => ref[k] === parent.inputs[i][k]));
+    inputs.every((ref, i) => sameInput(ref, parent.inputs[i]));
 }
 
 // Check a stored dependency chain against the original pinned bindings and
@@ -61,8 +42,7 @@ export function inspectMessage(row: MessageRow, parent?: Guard | null) {
     if (!row.reply) return direct.length ? null : { direct, prior, guard: prior };
     if (!key(row.agent_id) || row.hits !== direct.length || !row.bindings) return null;
     const bindings: unknown = JSON.parse(row.bindings);
-    if (!Array.isArray(bindings) || direct.some(ref => !bindings.some(source => source?.id === ref.id &&
-      source.version === ref.version && source.mode === ref.mode && (source.shared_id ?? null) === (ref.shared_id ?? null)))) return null;
+    if (!matchesSources(direct, bindings)) return null;
     const guard = { agents: [...new Set([...prior.agents, row.agent_id])], inputs: [...direct, ...prior.inputs] };
     return { direct, prior, guard };
   } catch { return null; }

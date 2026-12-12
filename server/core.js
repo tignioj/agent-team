@@ -42,6 +42,7 @@ export function initialize() {
     addColumn('agent_runs', 'interrupted', 'INTEGER NOT NULL DEFAULT 0 CHECK(interrupted IN (0,1))');
     addColumn('agent_runs', 'stage', "TEXT NOT NULL DEFAULT 'search'");
     addColumn('agent_runs', 'conversation_id', 'TEXT REFERENCES agent_conversations(id) ON DELETE SET NULL');
+    addColumn('conversation_turns', 'turn_digest', 'TEXT CHECK(turn_digest IS NULL OR length(turn_digest)=64)');
     addColumn('agent_runs', 'tool_result_id', 'TEXT REFERENCES tool_calls(id)');
     db.exec("CREATE UNIQUE INDEX IF NOT EXISTS pending_tool_result ON agent_runs(tool_result_id) WHERE status='running' AND tool_result_id IS NOT NULL");
     db.exec("CREATE UNIQUE INDEX IF NOT EXISTS pending_conversation ON agent_runs(conversation_id) WHERE status='running' AND conversation_id IS NOT NULL");
