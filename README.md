@@ -37,6 +37,7 @@ npm start
 - `npm run eval:business -- --split all` 用两支团队的 48 道合成问题跑真实本地摘录和权限检查。可[导入脱敏题并逐条复核](docs/evaluation.md#按可见原文评测业务问题)，或加 `--aliases test/fixtures/business-aliases.json` [比较用语对照的效果](docs/evaluation.md#比较检索用语对照的效果)。
 - `npm run eval:business -- --team support --packet-out output/evaluation/support.json` [导出售后组可见的题目和片段](docs/evaluation.md#分团队导出问题和导入回答)。先创建受控输出目录，在副本中作答和复核，分开统计检索命中、回答引用、事实支持和拒答。
 - `npm run eval:review` 生成[本地复核页](docs/evaluation.md#人工复核)。在浏览器打开，选择评测命令用 `--review-out` 导出的 JSON，逐句标记事实与依据，下载后用 `--review-in` 复算。
+- `npm run eval:onboarding -- first-answer-*.json` 在本机[汇总首次问答试点](docs/collaboration.md#记录试点结果)，分开统计耗时、指导步骤、人工判断和中止原因。
 - `npm run bench:workspace` 在合成内存数据库中测量资源鉴权、分页、精确匹配和组合检索耗时。外部工具上线前可用 `npm run tools:check` 离线检查配置。
 - `npm run bench:reports` 测量[报告列表和群任务读取](docs/evaluation.md#报告列表与群任务)，检查撤权后报告和受限任务是否一起隐藏。
 - `npm run bench:concurrent` 启动临时磁盘库和本机模拟上游，比较[有无后台任务的并发请求](docs/operations.md#并发演练)，校验搜索、引用、同步、索引和导出结果。

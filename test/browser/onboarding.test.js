@@ -5,6 +5,7 @@ import { chromium } from 'playwright';
 import { instance } from '../instance.js';
 import { button, fixture } from './fixture.js';
 import { modelWorkspace } from './model.js';
+import { summarizeOnboarding } from '../../shared/onboarding-summary.ts';
 
 async function screenshot(page, name) {
   if (process.env.BROWSER_SCREENS) await page.screenshot({ animations: 'disabled', path: 'output/playwright/' + name + '.png' });
@@ -117,6 +118,7 @@ test('首次使用全程通过界面注册、建空间、添加知识、创建�
     return JSON.parse(raw);
   }
   const result = await exportRecord();
+  assert.equal(summarizeOnboarding([result]).completed.count, 1);
   assert.match(result.sample, /^[0-9a-f]{24}$/);
   const times = Object.values(result.steps_ms);
   assert.ok(times.length === 4 && times.every((n, i) => n >= (i + 1) * 1000));
@@ -242,4 +244,49 @@ test('首次问答计时忽略模型未引用的命中，仅检索成员可以�
   assert.deepEqual([result.attempts, result.engine, result.source, result.help, result.assessment],
     [2,'model','excerpt',null,null]);
   assert.equal(calls.length, 2);
+});
+
+test('首次问答可继续计时、单独记录中止步骤或直接停止，下载文件可在本地汇总', { timeout: 25000 }, async t => {
+  const { owner } = await fixture(t);
+  await owner.goto('/');
+  await owner.setViewportSize({ width: 375, height: 812 });
+  const modal = owner.getByRole('dialog');
+  const log = button(owner, '记录中止原因');
+  const stop = button(owner, '停止计时');
+  const start = async name => {
+    await button(owner, '新建知识库').click();
+    await modal.getByLabel('记录首次问答耗时').check();
+    await modal.getByLabel('知识库名称').fill(name);
+    await button(modal, '创建知识库').click();
+    await stop.waitFor();
+  };
+  await start('临时的准备工作');
+  await log.click();
+  await modal.getByText(/进行到「准备文档」/).waitFor();
+  await button(modal, '继续计时').click();
+  await button(owner, '新建文档').click();
+  await modal.getByLabel('文档名称').fill('测试说明');
+  await modal.getByLabel('文档正文').fill('试用说明正文');
+  await button(modal, '新建文档').click();
+  await button(owner, '用 v2 创建问答 Agent').click();
+  await button(modal, '取消').click();
+  await log.click();
+  await modal.getByText(/进行到「配置 Agent」/).waitFor();
+  await modal.getByLabel('中止原因（可选）').selectOption('setup');
+  assert.ok(await owner.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  const event = owner.waitForEvent('download');
+  await button(modal, '停止并下载').click();
+  const raw = await readFile(await (await event).path(), 'utf8');
+  assert.doesNotMatch(raw, /临时的准备工作|测试说明|试用说明正文|space_id/);
+  const result = summarizeOnboarding([JSON.parse(raw)]);
+  assert.equal(result.stopped.stages.agent, 1);
+  assert.equal(result.stopped.reasons.setup, 1);
+  await stop.waitFor({ state: 'detached' });
+  await button(owner, '返回资源库').click();
+  await start('直接停止');
+  const downloads = [];
+  owner.on('download', item => downloads.push(item.suggestedFilename()));
+  await stop.click();
+  await log.waitFor({ state: 'detached' });
+  assert.deepEqual(downloads, []);
 });

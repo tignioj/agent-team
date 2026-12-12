@@ -2,6 +2,10 @@ export const firstSteps = {
   library: '新建知识库', documents: '准备文档', agent: '配置 Agent', question: '试问与打开引用',
 };
 export const assessments = { supported: '原文支持', partial: '部分支持', unsupported: '原文不支持' };
+export const stopReasons = {
+  access: '缺少权限', index: '文档或索引未就绪', setup: '不清楚如何配置', evidence: '没找到可核对的依据',
+  failure: '操作报错', time: '时间不足', other: '其他',
+};
 type Step = keyof typeof firstSteps;
 interface FirstTrial {
   sample: string;
@@ -35,4 +39,12 @@ export function firstAnswerRecord(trial: FirstTrial) {
     library_version: trial.libraryVersion, agent_version: trial.agentVersion, revision: trial.revision,
     help: trial.help ?? null, assessment: trial.assessment ?? null,
   };
+}
+
+type Unfinished = Pick<FirstTrial, 'sample' | 'started'> & Partial<Pick<FirstTrial, 'attempts' | 'configuring' | 'asking'>>;
+
+export function stoppedRecord(trial: Unfinished, at: number, reason: keyof typeof stopReasons | null) {
+  const stage = trial.asking != null ? 'question' : trial.configuring != null ? 'agent' : 'documents';
+  return { format: 'agent-team-first-answer-stop-v1' as const, sample: trial.sample, stage,
+    elapsed_ms: at - trial.started, attempts: trial.attempts ?? 0, reason };
 }

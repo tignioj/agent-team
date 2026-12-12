@@ -15,6 +15,7 @@
     "eval:retrieval": "node --test test/retrieval-eval.test.js test/retrieval-multiterm.test.js",
     "eval:business": "node scripts/evaluate-business.js",
     "eval:review": "node scripts/build-review.js",
+    "eval:onboarding": "node scripts/summarize-onboarding.js",
     "bench:workspace": "node scripts/benchmark.js",
     "bench:reports": "node test/drills/reports.js",
     "bench:concurrent": "node test/drills/concurrent.js",

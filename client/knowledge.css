@@ -69,6 +69,7 @@
 }
 
 .first-answer { padding: 19px 22px; background: #f0f8f5; color: #284a40; border-radius: 10px; }
+.trial-status { flex-wrap: wrap; gap: 6px 14px; }
 .first-answer ol {
   display: flex; align-items: center; padding: 0; margin: 0; gap: 13px; list-style: none;
   color: #607570; font-size: 13px;

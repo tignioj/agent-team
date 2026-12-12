@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Download } from 'lucide-react';
-import { firstAnswerRecord, firstSteps, assessments } from '../shared/first-answer.ts';
+import { firstAnswerRecord, firstSteps, assessments, stoppedRecord, stopReasons } from '../shared/first-answer.ts';
 import { Modal } from './ui.jsx';
 import FirstAnswer from './FirstAnswer.jsx';
 
@@ -17,6 +17,33 @@ function download(record) {
   link.download = 'first-answer-' + record.sample.slice(0, 8) + '.json';
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+
+export function TrialStatus({ trial, stop }) {
+  const [at, setAt] = useState(null);
+  const [reason, setReason] = useState(null);
+  const record = at !== null && stoppedRecord(trial, at, reason);
+  return <div className="row muted small-text trial-status">
+    <span role="status">首次问答计时中 · 离开引导后清除</span>
+    <button className="text-btn" onClick={() => setAt(Math.round(performance.now()))}>记录中止原因</button>
+    <button className="text-btn" onClick={stop}>停止计时</button>
+    {record && <Modal title="记录未完成的试点" onClose={() => setAt(null)}>
+      <div className="stack">
+        <p>进行到「{firstSteps[record.stage]}」 · 已用 {duration(record.elapsed_ms)}</p>
+        <label className="field">中止原因（可选）
+          <select value={reason ?? ''} onChange={e => setReason(e.target.value || null)}>
+            <option value="">未记录</option>
+            {Object.entries(stopReasons).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+          </select>
+        </label>
+        <p className="muted small-text">文件只含随机样本号、当前步骤、耗时、试问次数和所选原因。停止计时不会取消正在运行的任务。</p>
+        <div className="row between">
+          <button className="text-btn" onClick={() => setAt(null)}>继续计时</button>
+          <button className="btn primary" onClick={() => { download(record); stop(); }}><Download />停止并下载</button>
+        </div>
+      </div>
+    </Modal>}
+  </div>;
 }
 
 export default function FirstQuestion({ trial, setTrial, engine, result, error, hasHistory }) {

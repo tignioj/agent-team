@@ -152,8 +152,7 @@ export default function AgentConsole({ resource, context, space, history, openAr
   const onInspect = trial && !trial.opened && trial.attempts > 0 ? ref => {
     if (!ref.cited || ref.extra || ref.kb_id !== trial.kb) return;
     const opened = Math.round(performance.now());
-    const sample = Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('');
-    setTrial(current => !current || current.opened ? current : { ...current, opened, sample,
+    setTrial(current => !current || current.opened ? current : { ...current, opened,
       engine: agent.engine, source: ref.can_read ? 'original' : 'excerpt',
       libraryVersion: ref.version, agentVersion: resource.version, revision: ref.revision });
   } : undefined;

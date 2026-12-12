@@ -13,6 +13,7 @@ const Apps = lazyPanel(() => import('./Apps.jsx'), '动态应用');
 const Drafts = lazyPanel(() => import('./Drafts.jsx'), '修订记录');
 const Permissions = lazyPanel(() => import('./Permissions.jsx'), '授权管理');
 const Knowledge = lazyPanel(() => import('./Knowledge.jsx'), '知识库');
+const TrialStatus = lazyPanel(() => import('./FirstTrial.jsx'), '试点计时', 'TrialStatus');
 const TableInsight = lazyPanel(() => import('./TableInsight.jsx'), '表格');
 const loadAgents = () => import('./Agents.jsx');
 const AgentConsole = lazyPanel(loadAgents, '运行面板');
@@ -167,10 +168,7 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
   const current = Object.hasOwn(tabs, tab) ? tab : 'content';
   return <>
     <button className="text-btn back" onClick={back}><ArrowLeft size={16} />返回资源库</button>
-    {trial && !trial.opened && <div className="row muted small-text" role="status">
-      首次问答计时中 · 离开引导后清除
-      <button className="text-btn" onClick={() => setTrial(null)}>停止计时</button>
-    </div>}
+    {trial && !trial.opened && <TrialStatus trial={trial} stop={() => setTrial(null)} />}
     {error && <div className="error" role="alert">{error}
       {resource && ' · 暂时无法更新，已保留当前编辑内容。'}
       <button className="text-btn" onClick={reload}>重新检查</button>
@@ -212,11 +210,11 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
         {kb ? <>
           {expanded && !!resource.content && <pre className="resource-content kb-description">{resource.content}</pre>}
           <Knowledge {...{ resource, context, reload, notify }} guided={selection.guided} initialTab={selection.knowledgeTab}
-            createAgent={space.role !== 'viewer' && resource.can_search ? () => setSeed({
-              configuring: trial && Math.round(performance.now()),
-              name: resource.name, source: { id: resource.id, version: resource.version,
-                shared_id: context.shared_id ?? null, mode: 'search' },
-            }) : null} />
+            createAgent={space.role !== 'viewer' && resource.can_search ? () => {
+              if (trial && trial.configuring == null) setTrial({ ...trial, configuring: Math.round(performance.now()) });
+              setSeed({ name: resource.name, source: { id: resource.id, version: resource.version,
+                shared_id: context.shared_id ?? null, mode: 'search' } });
+            } : null} />
         </> : resource.kind === 'agent'
           ? <AgentConsole key={[resource.id, resource.version, resource.agent?.sandbox?.version].join(':')}
               {...{ resource, context, space, openArtifact, trial, setTrial }} history={!!version} guided={selection.guided} />
@@ -231,8 +229,7 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
         suggestedName={seed.name.slice(0, 76).toWellFormed() + '问答'} context={{ space_id: space.id }}
         onClose={() => setSeed(null)} onSave={result => {
           setSeed(null);
-          openArtifact(result.id, true, trial && { ...trial, configuring: seed.configuring,
-            asking: Math.round(performance.now()), attempts: 0 });
+          openArtifact(result.id, true, trial && { ...trial, asking: Math.round(performance.now()), attempts: 0 });
           notify('已在「' + space.name + '」创建问答 Agent');
         }} />}
       {deleting && <Confirm title="删除知识库" confirmLabel="删除知识库"
@@ -349,7 +346,8 @@ export default function Resources({ data, space, sharedId, setSharedId, openHubs
     {creating && canCreate && <Editor key={creating} createAgent={creating === 'agent'} createKb={creating === 'kb'}
       createLibrary={() => setCreating('kb')} context={context} onClose={() => setCreating(false)} onSave={(result, type, started) => {
       setCreating(false);
-      const trial = started === null ? null : { started, library: Math.round(performance.now()), kb: result.id };
+      const trial = started === null ? null : { started, library: Math.round(performance.now()), kb: result.id,
+        sample: Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('') };
       setSelection({ id: result.id, tab: 'content', guided: type === 'kb', trial });
       notify(type === 'kb' ? '已创建知识库' : type === 'agent' ? '已创建 Agent' : '已创建资源');
     }} />}
