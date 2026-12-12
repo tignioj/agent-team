@@ -37,12 +37,24 @@ test('真实 SQLite 写锁超时返回 503 并记录为当前企业的繁忙样�
   });
   assert.equal(reg.status, 200);
   const headers = { Cookie: reg.headers.get('set-cookie').split(';')[0] };
+  const created = await fetch(base + '/api/spaces', { method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: '繁忙演练' }) });
+  const { id } = await created.json();
+  assert.ok(id);
   const db = new DatabaseSync(start.path);
   try {
     db.exec('PRAGMA busy_timeout=3000; BEGIN IMMEDIATE');
     const response = await fetch(base + '/api/session', { headers });
     assert.equal(response.status, 503);
     assert.match((await response.json()).error, /繁忙/);
+    // The dashboard should still be able to read committed state while
+    // another connection holds a reserved write lock.
+    const live = await fetch(base + '/api/operations', { headers });
+    assert.equal(live.status, 200);
+    assert.equal((await live.json()).busy, 1);
+    const health = await fetch(base + '/api/spaces/' + id + '/health', { headers });
+    assert.equal(health.status, 200);
+    assert.equal((await health.json()).index.queued, 0);
   } finally { db.close(); }
   const metrics = await (await fetch(base + '/api/operations', { headers })).json();
   assert.equal(metrics.busy, 1);

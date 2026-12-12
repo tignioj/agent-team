@@ -4,6 +4,7 @@ import { syncDocuments } from './knowledge.js';
 import { fetchSnapshot } from './source-client.js';
 import { resolveSource } from './source-catalog.js';
 import { intervalGap } from '../shared/source-status.ts';
+import { isSqliteBusy } from './job-queue.js';
 
 const minute = 60_000;
 const capacity = 4;
@@ -142,7 +143,16 @@ function claimNext() {
 }
 
 export async function processNextSource() {
-  const job = transaction(claimNext);
+  // An idle poll needs no writer. If the snapshot cannot be promoted to
+  // claim a due lease, roll back and leave it for the next poll. This catch
+  // must stay before any network I/O or completion work.
+  let job;
+  try {
+    job = withSession({}, claimNext, { publicAccess: true, deferred: true });
+  } catch (error) {
+    if (isSqliteBusy(error)) return false;
+    throw error;
+  }
   if (!job) return false;
   try {
     await runSource(job, operation => transaction(() => operation(scheduledState(job.actor, job.event, job.plan))));

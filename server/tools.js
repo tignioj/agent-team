@@ -6,8 +6,11 @@ import { invokeTool } from './tool-client.js';
 import { toolArguments } from '../shared/tool-contracts.ts';
 
 export function expireToolCalls() {
+  const due = "status='pending' AND created_at<=datetime('now','-15 minutes')";
+  // The periodic sweep should not wait on SQLite's write lock when idle.
+  if (!db.isTransaction && !db.prepare('SELECT 1 FROM tool_calls WHERE ' + due + ' LIMIT 1').get()) return;
   db.prepare(`UPDATE tool_calls SET status='expired',arguments=NULL,updated_at=CURRENT_TIMESTAMP
-    WHERE status='pending' AND created_at<=datetime('now','-15 minutes')`).run();
+    WHERE ${due}`).run();
 }
 
 function localRole(user, space_id) {

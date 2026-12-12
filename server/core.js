@@ -138,10 +138,12 @@ function decisionLabel(value) {
 
 // Never hold a SQLite lock across I/O. An async endpoint must re-enter withSession
 // after waiting and re-authorize its operations against the new snapshot.
-export function withSession(req, handler, { publicAccess = false, optionalSession = false } = {}) {
+export function withSession(req, handler, { publicAccess = false, optionalSession = false, deferred = false } = {}) {
   const started = performance.now();
   try {
-    db.exec('BEGIN IMMEDIATE');
+    // Reserve the writer up front for user actions. Monitoring reads and
+    // retryable queue checks can work from a single committed WAL snapshot.
+    db.exec(deferred ? 'BEGIN DEFERRED' : 'BEGIN IMMEDIATE');
   } finally {
     req.beginWait = (req.beginWait ?? 0) + performance.now() - started;
   }

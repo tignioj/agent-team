@@ -131,8 +131,11 @@ export function cleanupSandboxes() {
 }
 
 async function sweepExpired() {
+  const now = Date.now();
+  const expired = 'run_id IS NULL AND (expires_at<=? OR session_key IS NULL)';
+  if (!db.prepare('SELECT 1 FROM sandbox_instances WHERE ' + expired + ' LIMIT 1').get(now)) return;
   const rows = db.prepare(`UPDATE sandbox_instances SET session_key=NULL
-    WHERE run_id IS NULL AND (expires_at<=? OR session_key IS NULL) RETURNING id, provider, handle`).all(Date.now());
+    WHERE ${expired} RETURNING id, provider, handle`).all(now);
   async function remove(row) {
     try {
       if (row.handle || row.provider !== 'cubesandbox') {

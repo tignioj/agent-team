@@ -110,3 +110,51 @@ test('真实写锁不会误标索引失败，重启领取时复查权限并保�
       .get(job.id).n, 1);
   } finally { live.close(); }
 });
+
+test('写锁下空闲清理不会申请写入，到期同步保留计划并在重试时重新检查权限', async t => {
+  const { db, request, owner, editor, root, local, kb } = await workspace(t, 'locked-poll');
+  db.prepare("UPDATE members SET role='admin' WHERE space_id=? AND user_id=?").run(local.space_id, editor.id);
+  const source = await request(owner, 'POST', root + '/sources',
+    { name: '仅供演练', kind: 'api', url: 'https://docs.example.org/kb' });
+  const path = '/resources/' + kb.id + '/connectors';
+  const link = await request(owner, 'POST', path, { ...local, version: 2, source_key: source.id });
+  await request(editor, 'PUT', path + '/' + link.id + '/schedule', { ...local, version: 2, minutes: 5 });
+  db.prepare('UPDATE source_schedules SET next_at=1 WHERE connection_id=?').run(link.id);
+  const start = await instance(t);
+  await backup(db, start.path);
+  const live = new DatabaseSync(start.path);
+  const poll = async () => {
+    const script = `
+      import assert from 'node:assert/strict';
+      import https from 'node:https';
+      import { db } from './server/core.js';
+      import { processNextSource } from './server/source-sync.js';
+      import { expireToolCalls } from './server/tools.js';
+      import { cleanupSandboxes } from './server/sandbox.js';
+      db.exec('PRAGMA busy_timeout=5');
+      let calls = 0;
+      https.request = () => { calls++; throw new Error('unexpected request'); };
+      expireToolCalls();
+      await cleanupSandboxes();
+      assert.equal(await processNextSource(), false);
+      assert.equal(calls, 0);
+      assert.equal(db.isTransaction, false);
+      db.close();
+    `;
+    await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script],
+      { env: { DB_PATH: start.path }, timeout: 5000 });
+  };
+  try {
+    live.exec('PRAGMA journal_mode=WAL; BEGIN IMMEDIATE');
+    // This change isn't visible to the first poll. It cannot claim the job.
+    live.prepare("UPDATE members SET role='editor' WHERE space_id=? AND user_id=?").run(local.space_id, editor.id);
+    const schedule = live.prepare('SELECT next_at,failures FROM source_schedules WHERE connection_id=?');
+    await poll();
+    assert.deepEqual({ ...schedule.get(link.id) }, { next_at: 1, failures: 0 });
+    live.exec('COMMIT');
+    await poll();
+    assert.equal(schedule.get(link.id), undefined);
+    const events = live.prepare("SELECT action FROM audit_events WHERE target_id=? AND action IN ('source.start','source.unschedule')");
+    assert.deepEqual(events.all(link.id).map(r => r.action), ['source.unschedule']);
+  } finally { live.close(); }
+});

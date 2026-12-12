@@ -57,14 +57,14 @@ export default function registerOperations(app) {
       res.status(503).json({ status: 'unavailable' });
     }
   });
-  app.get('/api/spaces/:spaceId/health', route(spaceHealth));
+  app.get('/api/spaces/:spaceId/health', route(spaceHealth, { deferred: true }));
   app.get('/api/operations', route(req => {
     if (!req.user.is_admin) fail(403, '仅企业管理员可查看接口运行指标');
     const rows = windows.get(req.user.tenant_id) ?? [];
     return { count: rows.length, limit: windowSize, p95_ms: percentile(rows, 'ms'),
       begin_p95_ms: percentile(rows, 'wait'), server_errors: rows.filter(row => row.error).length,
       busy: rows.filter(row => row.busy).length };
-  }));
+  }, { deferred: true }));
   app.use('/api', (req, res, next) => {
     const start = performance.now();
     res.once('finish', () => {
