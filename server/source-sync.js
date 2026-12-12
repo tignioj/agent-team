@@ -15,10 +15,15 @@ function configuredSource({ connection, resource }) {
   return resolveSource(connection.tenant_id, resource.space_id, connection.source_key, connection.source_ref);
 }
 
+export function checkSchedule(connection, expected) {
+  const previous = db.prepare('SELECT id FROM source_schedules WHERE connection_id = ?').get(connection.id);
+  if ((previous?.id ?? null) !== expected) fail(409, '同步计划已变化，请刷新后重试');
+  return previous;
+}
+
 export function schedule(req, state) {
   const { resource, connection, event } = state;
-  const previous = db.prepare('SELECT id FROM source_schedules WHERE connection_id = ?').get(connection.id);
-  if ((previous?.id ?? null) !== (req.body.schedule_id ?? null)) fail(409, '同步计划已变化，请刷新后重试');
+  const previous = checkSchedule(connection, req.body.schedule_id ?? null);
   if (req.method === 'DELETE') {
     if (!previous) fail(404, '此来源没有定时同步计划');
     db.prepare('DELETE FROM source_schedules WHERE id = ?').run(previous.id);

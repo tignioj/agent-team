@@ -4,7 +4,7 @@ import { audit, checkVersion, db, digest, fail, id, requiredText, route, withSes
 import { context, requireResource, visibleResources } from './resource-access.js';
 import { syncDocuments } from './knowledge.js';
 import registerCatalog, { listSources, resolveSource } from './source-catalog.js';
-import { claimSource, runSource, schedule } from './source-sync.js';
+import { checkSchedule, claimSource, runSource, schedule } from './source-sync.js';
 import registerMcp from './mcp.js';
 import { readView } from './revalidated-view.js';
 import { sourceStatus } from '../shared/source-status.ts';
@@ -118,6 +118,9 @@ function connectionFor(req) {
 
 function disconnect(req) {
   const { resource, connection, event } = connectionFor(req);
+  const { schedule_id, policy_version } = req.body;
+  if (schedule_id !== undefined) checkSchedule(connection, schedule_id);
+  if (policy_version !== undefined) checkVersion({ version: connection.policy_version }, policy_version);
   const result = syncDocuments(req, resource, connection, []);
   db.prepare('UPDATE data_connections SET disconnected = 1, expires_at = 0 WHERE id = ?').run(connection.id);
   audit(req, 'source.disconnect', { ...event, version: result.version });

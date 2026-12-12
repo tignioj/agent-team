@@ -215,6 +215,21 @@ test('知识库版本未变时独立复查同步计划，新计划替换旧弹�
   await refresh();
   await modal.waitFor({ state: 'hidden' });
   await admin.getByText(/每 7 分钟/).waitFor();
+  await button(admin, '断开').click();
+  await modal.getByText(/必需来源「政策来源」.*每 7 分钟的同步计划将被取消/).waitFor();
+  const target = '**/connectors/' + conn.id;
+  await admin.route(target, async route => {
+    await api(owner, 'PUT', path + '/' + conn.id + '/requirement',
+      { ...local, version: 2, required: false, policy_version: 1 });
+    await route.continue();
+  }, { times: 1 });
+  const pending = admin.waitForResponse(target);
+  await button(modal, '断开数据源').click();
+  const response = await pending;
+  assert.equal(response.status(), 409);
+  assert.ok(response.request().postDataJSON().schedule_id);
+  await modal.waitFor({ state: 'hidden' });
+  await button(admin, '设为必需').waitFor();
   await button(admin, '调整计划').click();
   assert.equal(await modal.getByLabel(/同步间隔/).inputValue(), '7');
   await api(owner, 'PUT', '/resources/' + kb.id + '/members/' + a.id, { version: 0, access: 'read' });

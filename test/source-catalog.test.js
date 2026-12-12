@@ -34,6 +34,27 @@ test('凭据轮换不改变知识库版本，旧页面不能新建计划、绑�
   await api('POST', target, { ...original, source_version: 2, version: 1 });
 });
 
+test('断开来源复查将被删除的计划和必需性，不能用旧确认移除新设置', async t => {
+  const { owner, request, local, root, kb } = await workspace(t, 'source-disconnect');
+  const api = (...args) => request(owner, ...args);
+  const catalog = root + '/sources';
+  const source = await api('POST', catalog, { name: '内部资料', kind: 'api', url: 'https://docs.example.org/trial' });
+  const path = '/resources/' + kb.id + '/connectors';
+  const fields = { ...local, version: 2, source_version: 1 };
+  const connection = await api('POST', path, { ...fields, source_key: source.id });
+  const url = path + '/' + connection.id;
+  const stale = { ...fields, schedule_id: null, policy_version: 1 };
+  const { schedule_id } = await api('PUT', url + '/schedule', { ...fields, minutes: 15 });
+  await api('DELETE', url, stale, 409);
+  const { policy_version } = await api('PUT', url + '/requirement', { ...fields, required: false, policy_version: 1 });
+  await api('DELETE', url, { ...stale, schedule_id }, 409);
+  const [current] = (await api('GET', catalog)).connections;
+  assert.equal(current.schedule_id, schedule_id);
+  assert.equal(current.required, false);
+  await api('DELETE', url, { ...fields, schedule_id, policy_version });
+  assert.deepEqual((await api('GET', catalog)).connections, []);
+});
+
 test('凭据更新复查所有受影响的绑定和计划，保持原凭据与新计划直到管理员重新确认', async t => {
   const { owner, request, local, root, kb, create } = await workspace(t, 'source-impact');
   const api = (...args) => request(owner, ...args);

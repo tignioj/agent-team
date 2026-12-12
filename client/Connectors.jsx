@@ -272,13 +272,16 @@ export default function Connectors({ space, resource, context, reload, notify })
       {!connections.length && <p className="muted list-item">当前知识库尚未绑定数据源。</p>}
       {connections.map(conn => {
         const kb = byId.get(conn.resource_id);
+        const source = sources.find(s => s.id === conn.source_key);
         return <ConnectionRow key={conn.id} conn={conn} busy={busy} libraryName={space && kb.name}
-          source={sources.find(s => s.id === conn.source_key)} sync={() => sync(kb, conn)}
+          source={source} sync={() => sync(kb, conn)}
           schedule={() => setModal({ type: 'schedule', kb, connection: conn,
-            ttl: sources.find(s => s.id === conn.source_key)?.ttl_minutes })}
+            ttl: source?.ttl_minutes })}
           requirement={() => setModal({ type: 'requirement', kb, connection: conn })}
           disconnect={() => confirm(kb, '断开数据源', '/connectors/' + conn.id,
-            '此来源的所有文档会从「' + kb.name + '」移除，历史和共享版本也无法访问。', { connection: conn })} />;
+            '「' + kb.name + '」将断开' + (conn.required ? '必需' : '可选') + '来源「' + (source?.name ?? conn.source_key) + '」。' +
+            (conn.schedule_id ? '每 ' + conn.minutes + ' 分钟的同步计划将被取消。' : '') +
+            '此来源的 ' + conn.document_count + ' 份文档会被移除，历史和共享版本也无法访问。', { connection: conn })} />;
       })}
     </section>}
     <section className={space ? 'panel' : undefined}>
@@ -358,8 +361,11 @@ export default function Connectors({ space, resource, context, reload, notify })
     {modal?.type === 'confirm' && <Confirm title={modal.title} message={modal.message} onClose={close}
       confirmLabel={modal.title} onConfirm={async () => {
         try {
-          const fields = modal.revoke ? { token_version: modal.server.token_version }
-            : { source_version: modal.connection?.source_version };
+          const fields = modal.revoke ? { token_version: modal.server.token_version } : {};
+          if (modal.connection) {
+            const { source_version, schedule_id, policy_version } = modal.connection;
+            Object.assign(fields, { source_version, schedule_id, policy_version });
+          }
           await mutate(modal.kb, modal.path, fields, 'DELETE');
         } catch (error) {
           if (modal.revoke) refresh();
