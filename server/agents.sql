@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   FOREIGN KEY (tenant_id, space_id, output_id) REFERENCES resources(tenant_id, space_id, id)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS runs_by_space ON agent_runs(tenant_id, space_id, created_at);
+CREATE INDEX IF NOT EXISTS runs_by_output ON agent_runs(tenant_id,output_id) WHERE output_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS runs_by_source ON agent_runs(tenant_id, source_id, created_at);
 CREATE INDEX IF NOT EXISTS running_agents ON agent_runs(created_at) WHERE status = 'running';
 

@@ -38,6 +38,7 @@ npm start
 - `npm run eval:business -- --team support --packet-out output/evaluation/support.json` [导出售后组可见的题目和片段](docs/evaluation.md#分团队导出问题和导入回答)。先创建受控输出目录，在副本中作答和复核，分开统计检索命中、回答引用、事实支持和拒答。
 - `npm run eval:review` 生成[本地复核页](docs/evaluation.md#人工复核)。在浏览器打开，选择评测命令用 `--review-out` 导出的 JSON，逐句标记事实与依据，下载后用 `--review-in` 复算。
 - `npm run bench:workspace` 在合成内存数据库中测量资源鉴权、分页、精确匹配和组合检索耗时。外部工具上线前可用 `npm run tools:check` 离线检查配置。
+- `npm run bench:reports` 测量[报告列表和群任务读取](docs/evaluation.md#报告列表与群任务)，检查撤权后报告和受限任务是否一起隐藏。
 - `npm run bench:concurrent` 启动临时磁盘库和本机模拟上游，比较[有无后台任务的并发请求](docs/operations.md#并发演练)，校验搜索、引用、同步、索引和导出结果。
 - `npm run drill:recovery` 在两个临时数据库之间执行[在线备份和故障恢复演练](docs/operations.md#双团队自动恢复演练)，核对中断的群任务、外部写入和备份后撤权。
 - 首次运行浏览器回归前用 `npx playwright install --only-shell chromium` 安装浏览器，再运行 `npm run test:browser`。设置 `SANDBOX_DOCKER_TEST=1` 可验证真实容器中的文件分析与表格导出。

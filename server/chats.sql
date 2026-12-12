@@ -102,6 +102,7 @@ CREATE INDEX IF NOT EXISTS tasks_by_room ON chat_tasks(chat_id,updated_at);
 CREATE INDEX IF NOT EXISTS open_tasks_by_room ON chat_tasks(chat_id,status,assignee_id,reviewer_id)
   WHERE status IN ('open','active','review');
 CREATE INDEX IF NOT EXISTS tasks_running ON chat_tasks(running_id) WHERE running_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS tasks_by_artifact ON chat_tasks(tenant_id,artifact_id) WHERE artifact_id IS NOT NULL;
 
 -- One event per committed task version. The referenced message is an access
 -- guard, never a second copy of the question, answer, plan or review note.

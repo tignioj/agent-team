@@ -290,6 +290,10 @@ test('快照核对群任务进度、消息归属和执行记录，兼容没有�
     ["UPDATE chat_task_events SET kind='cancel' WHERE version=7 AND task_id=?", /执行记录与任务进度/],
     ["DELETE FROM chat_task_events WHERE version=4 AND task_id=?", /执行记录与任务进度/],
     ["DELETE FROM chat_task_events WHERE version IN (1,4) AND task_id=?", /后续执行记录不连续/],
+    ['UPDATE artifact_citations SET ordinal=ordinal+10 WHERE output_id=(SELECT artifact_id FROM chat_tasks WHERE id=?)', /产物来源/],
+    ['DELETE FROM artifact_citations WHERE output_id=(SELECT artifact_id FROM chat_tasks WHERE id=?)', /产物来源/],
+    ['UPDATE resources SET evidence_digest=? WHERE id=(SELECT artifact_id FROM chat_tasks WHERE id=?)', /产物来源/, 'a'.repeat(64)],
+    ['UPDATE agent_runs SET output_id=NULL WHERE output_id=(SELECT artifact_id FROM chat_tasks WHERE id=?)', /产物创建记录/],
   ];
   for (const [index, [sql, expected, ...params]] of damage.entries()) {
     const bad = await copy(index, sql, ...params);
@@ -318,7 +322,12 @@ test('快照核对群任务进度、消息归属和执行记录，兼容没有�
   const beforeCategories = good + '.pre-category';
   await copyFile(good, beforeCategories);
   const old = new DatabaseSync(beforeCategories);
-  try { old.exec('ALTER TABLE chat_task_events DROP COLUMN return_category'); } finally { old.close(); }
+  try {
+    old.exec(`ALTER TABLE chat_task_events DROP COLUMN return_category;
+      ALTER TABLE resources DROP COLUMN evidence_digest;
+      DROP INDEX runs_by_output;
+      DROP INDEX tasks_by_artifact;`);
+  } finally { old.close(); }
   const raw = await readFile(beforeCategories);
   const upgraded = await cli(beforeCategories, 'restore', beforeCategories, beforeCategories + '.out');
   assert.match(upgraded.stdout, /旧版数据库已在临时副本完成迁移校验/);

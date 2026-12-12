@@ -6,6 +6,7 @@ import { interruptRuns } from '../server/recovery.js';
 import { snapshotFormat } from './snapshot-format.js';
 import { verifyContents } from './snapshot-content.js';
 import { verifyMessages } from './snapshot-messages.js';
+import { verifyArtifacts } from './snapshot-artifacts.js';
 import { verifyTasks } from './snapshot-tasks.js';
 import { reviewSnapshots } from './snapshot-review.js';
 
@@ -47,6 +48,7 @@ function verify(file) {
     verifyContents(db, format);
     verifyMessages(db, format);
     format.partialTasks = verifyTasks(db, format);
+    verifyArtifacts(db, format);
     return format;
   } finally { db.close(); }
 }
@@ -139,7 +141,7 @@ async function main([operation, ...args]) {
     console.log({ backup: '备份成功', verify: '校验通过', restore: '已恢复至新文件，启用前请复核账号、授权与外部配置' }[operation]);
     const checks = format.indexed || operation === 'restore'
       ? 'SQLite、外键、版本正文、索引分段与全文索引' : 'SQLite、外键与版本正文（原版无全文索引）';
-    console.log(checks + (format.chats ? '、群消息引用' : '') + (format.taskPlans ? '、群任务进度' : '') +
+    console.log(checks + (format.artifacts ? '、产物来源' : '') + (format.chats ? '、群消息引用' : '') + (format.taskPlans ? '、群任务进度' : '') +
       '校验通过' + (target ? ' · ' + target : ''));
     if (format.partialTasks) console.log(format.partialTasks + ' 个群任务缺少初始记录，仅核对现有进度与可用记录。');
   } finally { await rm(dir, { recursive: true, force: true }); }

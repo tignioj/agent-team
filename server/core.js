@@ -23,6 +23,7 @@ export function initialize() {
       return true;
     }
     addColumn('resources', 'deleted_at', 'TEXT');
+    addColumn('resources', 'evidence_digest', 'TEXT CHECK(evidence_digest IS NULL OR length(evidence_digest)=64)');
     addColumn('data_connections', 'required', 'INTEGER NOT NULL DEFAULT 1 CHECK(required IN (0,1))');
     addColumn('data_connections', 'policy_version', 'INTEGER NOT NULL DEFAULT 1');
     if (legacyConnections) upgradeSources();

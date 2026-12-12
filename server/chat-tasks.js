@@ -1,5 +1,5 @@
 import { checkVersion, db, fail, id, requiredText, route, withSession } from './core.js';
-import { requireResource, visibleResources } from './resource-access.js';
+import { requireResource, visibleById } from './resource-access.js';
 import { agentConfig, executionScope } from './agent-config.js';
 import { runAgent } from './agents.js';
 import { append, chatFor, checkAgent, members, space } from './chat-access.js';
@@ -77,6 +77,8 @@ export function taskList(req, chat, agents, reader) {
        WHERE e.task_id=t.id AND e.version=t.version AND e.kind='failed') AS retry_reason
     FROM chat_tasks t WHERE t.chat_id=? ORDER BY
     t.status IN ('done','cancelled'), t.updated_at DESC, t.rowid DESC LIMIT 80`).all(chat.id);
+  const files = rows.map(row => row.artifact_id).filter(Boolean);
+  const reports = files.length && visibleById(req.user, space(req), files, 'file');
   return rows.map(task => {
     const { id, status, step, title, creator_id, assignee_id, reviewer_id, version, updated_at } = task;
     const note = task.note_source_id && reader.get(task.note_source_id).message.restricted ? '验收意见不可见' : task.note;
@@ -96,7 +98,7 @@ export function taskList(req, chat, agents, reader) {
       return { ...row, name: agent.name, engine: agent.engine,
         blocked: agent.version !== row.version ? 'Agent 已更新，请重新编排' : agent.blocked };
     });
-    const output = task.artifact_id && visibleResources(req.user, space(req), task.artifact_id)?.[0];
+    const output = task.artifact_id && reports.get(task.artifact_id);
     return { id, status, step, title, creator_id, assignee_id, reviewer_id, note, version, updated_at, steps,
       ...access, ...(problem && { assignment_issue: problem }),
       ...(task.pilot && { pilot: task.pilot }),

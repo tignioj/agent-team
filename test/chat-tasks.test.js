@@ -437,3 +437,25 @@ test('一条已存计划异常不影响同群其他任务，异常任务不进�
   const work = await request(editor, 'GET', root + '/workbench');
   assert.doesNotMatch(JSON.stringify(work), /异常计划/);
 });
+
+test('报告必须保留前一步的来源及引用次序，缺少上游依赖时整份产物不可见', async t => {
+  const { start, owner, editor, chat, request, plan, here, kb, db } = await group(t, 'report-guard');
+  const task = await start(owner, { steps: plan });
+  const url = chat + '/tasks/' + task.id;
+  await request(editor, 'POST', url + '/run', { version: 1 });
+  await request(editor, 'POST', url + '/run', { version: 3 });
+  const { artifact } = await request(owner, 'PUT', url, { version: 5, action: 'approve', name: '跨步骤报告', confirm_publish: true });
+  const output = '/resources/' + artifact.id + here;
+  const good = await request(editor, 'GET', output);
+  assert.deepEqual(good.references.map(row => row.name), ['发票.md', '政策.md']);
+  // A pre-digest report must still match the complete task result.
+  db.prepare('UPDATE resources SET evidence_digest=NULL WHERE id=?').run(artifact.id);
+  await request(editor, 'GET', output);
+  db.prepare('DELETE FROM artifact_citations WHERE output_id=? AND kb_id=?').run(artifact.id, kb.id);
+  db.prepare('DELETE FROM artifact_inputs WHERE output_id=? AND kb_id=?').run(artifact.id, kb.id);
+  await request(owner, 'PUT', '/resources/' + kb.id + '/members/' + editor.id, { access: 'none', version: 0 });
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  await request(editor, 'GET', output, undefined, 403);
+  await request(owner, 'GET', output, undefined, 403);
+  assert.deepEqual((await request(editor, 'GET', '/resources' + here + '&limit=20&q=跨步骤')).items, []);
+});

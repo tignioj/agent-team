@@ -1,3 +1,4 @@
+import { historicalDocument } from './snapshot-content.js';
 import { inspectMessage, provenanceFields } from '../server/message-integrity.ts';
 
 // Stream the message log in insertion order, retaining only parents with
@@ -14,16 +15,14 @@ export function verifyMessages(db, { chats, taskPlans }) {
     WHERE reply_to IS NOT NULL GROUP BY reply_to) children ON children.reply_to=m.id` : '';
   const rows = db.prepare(`SELECT ${provenanceFields}, m.tenant_id,m.chat_id,${fields}
     FROM chat_messages m LEFT JOIN agent_runs r ON r.id=m.run_id ${children} ORDER BY m.id`);
-  const document = db.prepare(`SELECT 1 FROM document_versions d
-    WHERE d.tenant_id=? AND d.resource_id=? AND d.document_id=? AND d.revision=? AND d.valid_from<=?
-      AND (d.valid_until IS NULL OR d.valid_until>?) AND (?=0 OR d.scope='shared')`);
+  const document = historicalDocument(db);
   const pending = new Map();
   for (const row of rows.iterate()) {
     const parent = pending.get(row.reply_to);
     const info = inspectMessage(row, parent?.guard);
     if (!info || (parent && parent.chat !== row.chat_id)) throw new Error('群消息引用链或运行关联不一致');
     for (const ref of info.direct) {
-      if (!document.get(row.tenant_id, ref.id, ref.document_id, ref.revision, ref.version, ref.version, Number(!!ref.shared_id))) {
+      if (!document(row.tenant_id, ref)) {
         throw new Error('群消息引用的文档修订与绑定版本不一致');
       }
     }

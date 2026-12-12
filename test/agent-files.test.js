@@ -67,6 +67,9 @@ test('沙箱只读指定绑定版本，临时结果限本人保存且产物继�
   await request(owner, 'PUT', acl + viewer.id, { version: 0, access: 'read', can_read: false });
   await request(viewer, 'GET', url, undefined, 403);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  db.prepare('DELETE FROM artifact_citations WHERE output_id=?').run(output.id);
+  db.prepare('DELETE FROM artifact_inputs WHERE output_id=?').run(output.id);
+  await request(owner, 'GET', url, undefined, 403);
 });
 
 test('真实 Docker 读入 CSV、Python 分组汇总、导出文本文件并提交为版本化产物',

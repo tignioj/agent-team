@@ -60,7 +60,9 @@ export function snapshotFormat(db) {
       throw new Error('全文索引结构异常');
     }
   }
-  return { indexed: last >= 0, chats: last >= 2, taskPlans: last >= 3, taskHistory: last >= 5, legacy: last < groups.length - 1 ||
-    !columns('data_connections').has('policy_version') || !columns('agent_runs').has('binding_trial') ||
-    !columns('chat_tasks').has('pilot') || !columns('chat_task_events').has('return_category') };
+  const evidenceDigests = columns('resources').has('evidence_digest');
+  const legacy = last < groups.length - 1 || !evidenceDigests || !columns('data_connections').has('policy_version') ||
+    !columns('agent_runs').has('binding_trial') || !columns('chat_tasks').has('pilot') || !columns('chat_task_events').has('return_category');
+  return { indexed: last >= 0, artifacts: last >= 1, chats: last >= 2, taskPlans: last >= 3, taskHistory: last >= 5,
+    cited: columns('artifact_citations').has('cited'), evidenceDigests, legacy };
 }

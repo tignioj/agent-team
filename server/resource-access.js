@@ -1,5 +1,6 @@
 import { permissions } from './permissions.ts';
 import { db, fail, digest, requiredText } from './core.js';
+import { artifactReader } from './artifact-evidence.js';
 import { getDocument } from './document-access.js';
 
 // d is a proposal by this recipient, v is the version available through their
@@ -35,6 +36,18 @@ export function activeMember(user, path) {
 // Resolve a single path and a single publication before searching or fetching any content.
 // Space-specific grants take precedence over global ones, then role-specific over all roles.
 export function visibleResources(user, path, resourceId = null, query = '', kind = null, page = null) {
+  return selectResources(user, path, resourceId, query, kind, page);
+}
+
+// Fetch only the reports referenced by this page. Share directory lookups
+// and prepared statements within this transaction, never across readers.
+export function visibleById(user, path, ids, kind) {
+  if (!ids.length) return new Map();
+  const rows = selectResources(user, path, null, '', kind, null, ids);
+  return new Map(rows?.map(item => [item.id, item]));
+}
+
+function selectResources(user, path, resourceId, query, kind, page, ids) {
   const member = activeMember(user, path);
   if (!member) return null;
 
@@ -45,7 +58,12 @@ export function visibleResources(user, path, resourceId = null, query = '', kind
   const stamp = path.shared_id ? 'v.created_at' : 'r.updated_at';
   const rows = db.prepare(`
     SELECT r.id, coalesce(v.name, r.name) AS name, r.kind, r.space_id, s.name AS space_name,
-      EXISTS (SELECT 1 FROM artifact_inputs a WHERE a.tenant_id=r.tenant_id AND a.output_id=r.id) AS derived,
+      CASE WHEN r.kind IN ('file','app') THEN
+        r.evidence_digest IS NOT NULL OR
+        EXISTS (SELECT 1 FROM artifact_inputs a WHERE a.tenant_id=r.tenant_id AND a.output_id=r.id) OR
+        EXISTS (SELECT 1 FROM agent_runs run WHERE run.tenant_id=r.tenant_id AND run.output_id=r.id) OR
+        EXISTS (SELECT 1 FROM chat_tasks t WHERE t.tenant_id=r.tenant_id AND t.artifact_id=r.id)
+      END AS derived,
       v.version, ${stamp} AS updated_at, g.id AS grant_id,
       g.access AS grant_access, g.can_download AS grant_download, g.can_run AS grant_run,
       acl.can_run AS local_run, coalesce(limits.enabled, 1) AS agent_enabled,
@@ -81,6 +99,7 @@ export function visibleResources(user, path, resourceId = null, query = '', kind
       AND v.version = coalesce(g.resource_version, r.version)
     WHERE r.tenant_id = $tenant AND r.deleted_at IS NULL
       ${resourceId == null ? '' : 'AND r.id = $resource'}
+      ${ids ? 'AND r.id IN (SELECT value FROM json_each($ids))' : ''}
       ${kind == null ? '' : 'AND r.kind = $kind'}
       AND ($role = 'owner' OR coalesce(acl.access, 'inherit') <> 'none')
       AND ${path.shared_id ? `g.id IS NOT NULL AND EXISTS (
@@ -89,20 +108,23 @@ export function visibleResources(user, path, resourceId = null, query = '', kind
         )` : 'r.space_id = $space'}
       AND ($q = '' OR instr(lower(coalesce(v.name, r.name)), lower($q)) OR instr(lower(v.content), lower($q)))
     ${anchor ? 'AND (' + stamp + ',r.rowid)<($stamp,(SELECT rowid FROM resources WHERE id=$after))' : ''}
-    ORDER BY ${stamp} DESC, r.rowid DESC
+    ${ids ? '' : 'ORDER BY ' + stamp + ' DESC, r.rowid DESC'}
   `).iterate({
     ...(anchor && { stamp: anchor.updated_at, after: anchor.id }),
     tenant: user.tenant_id, user: user.id, role: member.role,
     space: path.space_id, hub: path.shared_id, q: query,
+    ...(ids && { ids: JSON.stringify(ids) }),
     ...(resourceId != null && { resource: resourceId }), ...(kind != null && { kind }),
   });
 
-  const cache = new Map();
+  const cache = { libraries: new Map(), documents: new Map() };
   const items = [];
+  let evidence;
   // An artifact can fail the live upstream check after the SQL selection.
   // Advance to the next *authorized* row before deciding whether there is another page.
   for (const row of rows) {
-    const inputs = row.derived ? inspectInputs(user, path, row.id, cache, !!resourceId) : null;
+    if (row.derived) evidence ??= artifactReader(db);
+    const inputs = row.derived ? inspectInputs(user, path, row.id, cache, !!resourceId, evidence) : null;
     if (row.derived && !inputs) continue;
     if (page && items.length === page.limit) {
       const last = items.at(-1);
@@ -142,25 +164,29 @@ export function resourceLookup(user, path, kind) {
 
 // A local copy of a shared report must retain its original hub. A downstream
 // publication may never join authorizations from two different hubs.
-function inspectInputs(user, path, resourceId, cache, includeReferences) {
-  const inputs = db.prepare('SELECT * FROM artifact_inputs WHERE tenant_id=? AND output_id=?')
-    .all(user.tenant_id, resourceId);
+function inspectInputs(user, path, resourceId, cache, includeReferences, read = artifactReader(db)) {
+  const evidence = read(user.tenant_id, resourceId);
+  if (!evidence) return false;
+  const { inputs, citations } = evidence;
   let download = true;
   const documents = new Map();
   for (const input of inputs) {
     if (path.shared_id && input.shared_id && path.shared_id !== input.shared_id) return false;
     const source = { space_id: path.space_id, shared_id: path.shared_id ?? input.shared_id };
     const key = source.shared_id + '/' + input.kb_id;
-    if (!cache.has(key)) cache.set(key, visibleResources(user, source, input.kb_id, '', 'kb')?.[0]);
-    const kb = cache.get(key);
+    if (!cache.libraries.has(key)) cache.libraries.set(key, visibleResources(user, source, input.kb_id, '', 'kb')?.[0]);
+    const kb = cache.libraries.get(key);
     if (!kb?.can_search || (input.mode === 'read' && !kb.can_read) ||
         (source.shared_id && kb.version !== input.kb_version)) return false;
     try {
-      const doc = getDocument({ tenant: user.tenant_id, resource: kb.id,
-        version: input.kb_version, shared: Number(!!source.shared_id) }, input.document_id);
+      const revision = JSON.stringify([key, input.kb_version, input.document_id]);
+      if (!cache.documents.has(revision)) cache.documents.set(revision,
+        getDocument({ tenant: user.tenant_id, resource: kb.id,
+          version: input.kb_version, shared: Number(!!source.shared_id) }, input.document_id));
+      const doc = cache.documents.get(revision);
       if (doc.revision !== input.revision) return false;
       if (!kb.can_download) download = false;
-      if (includeReferences) documents.set(doc.id, {
+      if (includeReferences) documents.set(input.kb_id + '/' + doc.id, {
         name: doc.name, version: input.kb_version, revision: doc.revision,
         can_read: kb.can_read, shared_id: source.shared_id,
       });
@@ -169,14 +195,14 @@ function inspectInputs(user, path, resourceId, cache, includeReferences) {
       throw error;
     }
   }
-  const references = includeReferences ? db.prepare(`SELECT kb_id, document_id, offset, length, cited
-    FROM artifact_citations WHERE tenant_id=? AND output_id=? ORDER BY ordinal`)
-    .all(user.tenant_id, resourceId).map(row => ({ ...row, ...documents.get(row.document_id) })) : undefined;
+  const references = includeReferences ? citations.map(({ ordinal, ...row }) =>
+    ({ ...row, ...documents.get(row.kb_id + '/' + row.document_id) })) : undefined;
   return { download, references };
 }
 
 export function requireInputs(user, path, resourceId) {
-  if (!inspectInputs(user, path, resourceId, new Map(), false)) fail(403, '产物来源已不可访问');
+  const cache = { libraries: new Map(), documents: new Map() };
+  if (!inspectInputs(user, path, resourceId, cache, false)) fail(403, '产物来源已不可访问');
 }
 
 export function requireResource(user, path, resourceId) {

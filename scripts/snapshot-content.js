@@ -36,3 +36,14 @@ export function verifyContents(db, { indexed }) {
     if (index !== expected.length) throw new Error('文档索引分段缺失');
   }
 }
+
+// Historical scope at the pinned version, independent of later revocations.
+export function historicalDocument(db) {
+  const document = db.prepare(`SELECT 1 FROM document_versions d
+    WHERE d.tenant_id=? AND d.resource_id=? AND d.document_id=? AND d.revision=? AND d.valid_from<=?
+      AND (d.valid_until IS NULL OR d.valid_until>?) AND (?=0 OR d.scope='shared')`);
+  return (tenant, ref) => {
+    const version = ref.kb_version ?? ref.version;
+    return document.get(tenant, ref.kb_id ?? ref.id, ref.document_id, ref.revision, version, version, Number(!!ref.shared_id));
+  };
+}
