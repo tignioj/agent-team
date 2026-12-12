@@ -110,3 +110,39 @@ test('两位成员从引用群消息到 Agent 执行、人工验收、发布，�
   assert.equal(await admin.getByText('保修期两年。', { exact: true }).count(), 0);
   await api(admin, 'GET', '/resources/' + result.id + '?' + new URLSearchParams(local), undefined, 403);
 });
+
+test('群主分派前看到权限问题，表单保留输入，后续撤权可在任务中修复', { timeout: 30000 }, async t => {
+  const { owner, a, post, root, local, api, kb } = await fixture(t);
+  const agent = await post(owner, '/resources', { ...local, kind: 'agent', name: '政策复核', content: '',
+    agent: { sources: [{ id: kb.id, version: 2 }] } });
+  const room = await post(owner, root + '/chats', { name: '复核群', member_ids: [a.id], agent_ids: [agent.id] });
+  const path = root + '/chats/' + room.id;
+  await post(owner, path + '/messages', { content: '核实售后' });
+  const permission = (version, access) => api(owner, 'PUT', '/resources/' + kb.id + '/members/' + a.id, { version, access });
+  await permission(0, 'none');
+  await owner.goto('/');
+  await button(owner, '群聊').click();
+  await button(owner, '转任务').click();
+  const dialog = owner.getByRole('dialog');
+  await dialog.getByLabel('任务标题').fill('保修复核');
+  await button(dialog, '添加 Agent 步骤').click();
+  await dialog.getByLabel('检索关键词').fill('保修期');
+  await dialog.getByLabel('步骤说明').fill('查找保修期');
+  await button(dialog, '创建任务').click();
+  await dialog.getByText(/负责人无法/).waitFor();
+  assert.equal(await dialog.getByLabel('检索关键词').inputValue(), '保修期');
+  assert.equal((await api(owner, 'GET', path)).tasks.length, 0);
+  await permission(1, 'inherit');
+  await button(dialog, '创建任务').click();
+  await dialog.getByText('待处理', { exact: true }).waitFor();
+  await permission(2, 'none');
+  await owner.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await dialog.getByText(/需检查分工/).waitFor();
+  await dialog.getByText('保修复核', { exact: true }).click();
+  await dialog.getByRole('alert').filter({ hasText: /负责人无法/ }).waitFor();
+  await button(dialog, '重新编排').click();
+  await button(dialog, '删除步骤 1').click();
+  await button(dialog, '重置进度并保存').click();
+  await dialog.getByText(/人工核实/).waitFor();
+  assert.equal(await dialog.getByText(/需检查分工/).count(), 0);
+});

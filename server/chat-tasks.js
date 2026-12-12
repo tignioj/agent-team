@@ -4,6 +4,7 @@ import { agentConfig, executionScope } from './agent-config.js';
 import { runAgent } from './agents.js';
 import { append, chatFor, checkAgent, members, space } from './chat-access.js';
 import { messagesFor } from './chat-messages.js';
+import { deliveryFor } from './task-delivery.js';
 import { captureInputs } from './evidence.js';
 import { createArtifact } from './artifacts.js';
 import { indexStatus } from './document-access.js';
@@ -52,6 +53,8 @@ function create(req) {
   if (!reviewer || assigned === reviewer) fail(400, '请选择另一位非访客成员验收');
   const steps = stepsFor(req, body.steps ?? []);
   const title = requiredText(body.title, '任务标题', 100);
+  deliveryFor(req).ensure({ assignee_id: assigned, reviewer_id: reviewer, step: 0,
+    source_id: body.source_id, latest_id: body.source_id }, steps);
   const open = db.prepare("SELECT count(*) n FROM chat_tasks WHERE chat_id=? AND status NOT IN ('done','cancelled')").get(chat.id).n;
   if (open >= 50) fail(409, '请先处理已有的 50 个待办任务');
   db.prepare(`INSERT INTO chat_tasks (id,tenant_id,space_id,chat_id,title,creator_id,assignee_id,reviewer_id,steps,source_id,latest_id)
@@ -68,6 +71,7 @@ function rights(chat, user, task) {
 }
 
 export function taskList(req, chat, agents, reader) {
+  const delivery = deliveryFor(req);
   const rows = db.prepare(`SELECT * FROM chat_tasks WHERE chat_id=? ORDER BY
     status IN ('done','cancelled'), updated_at DESC, rowid DESC LIMIT 80`).all(chat.id);
   return rows.map(task => {
@@ -79,7 +83,10 @@ export function taskList(req, chat, agents, reader) {
       const cancel = rights(chat, req.user, task).manage && ['open','active','review'].includes(status);
       return { id, restricted: true, ...(cancel && { can_cancel: true, version }) };
     }
-    const steps = JSON.parse(task.steps).map(row => {
+    const plan = JSON.parse(task.steps);
+    const access = rights(chat, req.user, task);
+    const problem = access.manage && ['open','active','review'].includes(status) && delivery.issue(task, plan);
+    const steps = plan.map(row => {
       const agent = agents.find(a => a.id === row.agent_id);
       if (!agent) return { blocked: 'Agent 已移除或不可见' };
       return { ...row, name: agent.name, engine: agent.engine,
@@ -87,7 +94,8 @@ export function taskList(req, chat, agents, reader) {
     });
     const output = task.artifact_id && visibleResources(req.user, space(req), task.artifact_id)?.[0];
     return { id, status, step, title, creator_id, assignee_id, reviewer_id, note, version, updated_at, steps,
-      ...rights(chat, req.user, task), source: { id: source.id, content: source.content.slice(0, 280).toWellFormed() },
+      ...access, ...(problem && { assignment_issue: problem }),
+      source: { id: source.id, content: source.content.slice(0, 280).toWellFormed() },
       result: latest.id === source.id ? null : { ...latest, content: latest.content.slice(0, 4000).toWellFormed(), truncated: latest.content.length > 4000 },
       artifact: output ? { id: output.id, name: output.name } : null };
   });
@@ -163,6 +171,9 @@ function update(req) {
     if (assignee_id === reviewer_id) fail(400, '负责人和验收人必须不同');
   } else if (action === 'replan' && manage && status !== 'review') {
     plan = stepsFor(req, body.steps);
+    if (body.assignee_id !== undefined) assignee_id = assignee(req, body.assignee_id);
+    if (body.reviewer_id !== undefined) reviewer_id = assignee(req, body.reviewer_id);
+    if (assignee_id === reviewer_id) fail(400, '负责人和验收人必须不同');
     latest_id = task.source_id;
     step = 0;
     status = 'open';
@@ -179,6 +190,9 @@ function update(req) {
     note_source_id = latest_id;
     status = 'done';
   } else fail(403, '当前身份或任务阶段不支持此操作，仅指定的独立验收人可通过或退回');
+  if (['assign', 'replan', 'submit'].includes(action)) {
+    deliveryFor(req).ensure({ source_id: task.source_id, latest_id, assignee_id, reviewer_id, status, step }, plan);
+  }
   db.prepare(`UPDATE chat_tasks SET status=?, step=?,latest_id=?,assignee_id=?,reviewer_id=?,note=?,note_source_id=?,steps=?,artifact_id=?,
     version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
     .run(status, step, latest_id, assignee_id, reviewer_id, note, note_source_id, JSON.stringify(plan), artifact?.id ?? null, task.id);
@@ -200,6 +214,7 @@ async function advance(req, res) {
     const reader = messagesFor(req);
     const parent = reader.requireMessage(task.latest_id, config.engine === 'model');
     const source = reader.requireMessage(task.source_id, config.engine === 'model');
+    deliveryFor(req).ensure(task, steps);
     return { chat, task, steps, next, parent, source, config };
   });
   req.params.id = next.agent_id;
@@ -225,6 +240,7 @@ async function advance(req, res) {
       const inputs = captureInputs(references, config);
       const reply = append(req, answer, id, true, inputs, parent);
       const status = task.step + 1 === steps.length ? 'review' : 'active';
+      deliveryFor(req).ensure({ ...task, status, latest_id: reply.id, step: task.step + 1 }, steps);
       db.prepare(`UPDATE chat_tasks SET status=?,step=step+1,latest_id=?,running_id=NULL,version=version+1,
         updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(status, reply.id, task.id);
       event(req, task.id, status === 'review' ? '提交验收' : '步骤完成');

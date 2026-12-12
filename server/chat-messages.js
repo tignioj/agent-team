@@ -14,7 +14,17 @@ export function messagesFor(req, visible) {
   const path = space(req);
   const { chatId } = req.params;
   const { user } = req;
-  visible ??= new Map(visibleResources(user, path, null, '', 'agent').map(a => [a.id, a]));
+  // Point lookups (including assignment checks) rarely need a full Agent
+  // directory. Room history can pass its already loaded visibility map.
+  if (!visible) {
+    const cache = new Map();
+    function get(id) {
+      if (!id) return undefined;
+      if (!cache.has(id)) cache.set(id, visibleResources(user, path, id, '', 'agent')?.[0]);
+      return cache.get(id);
+    }
+    visible = { get, has: id => !!get(id) };
+  }
   const evidence = new Map(), rows = new Map();
   const find = db.prepare(select + ' AND m.id=?');
   function read(row) {

@@ -86,7 +86,7 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source }) {
       <blockquote className="chat-quote">{source.content.slice(0, 300)}</blockquote>
       <label className="field">任务标题<input maxLength={100} name="title" required autoFocus /></label>
     </>}
-    {['create', 'assign'].includes(action) && <People room={room} me={me} task={task} />}
+    {['create', 'assign', 'replan'].includes(action) && <People room={room} me={me} task={task} />}
     {['create', 'replan'].includes(action) && <Plan room={room} task={task} />}
     {action === 'run' && step && <>
       <p>以你的权限调用「{step.name}」完成第 {task.step + 1} 步，结果将发送到群聊。</p>
@@ -174,6 +174,7 @@ export default function ChatTasks({ room, path, spaceId, messageId, me, close, r
         {task && <>
           <h3>{task.title}</h3>
           <p className="muted">负责人 · {member(room, task.assignee_id)}　验收人 · {member(room, task.reviewer_id)}</p>
+          {task.assignment_issue && <p role="alert" className="error">{task.assignment_issue}</p>}
         </>}
         {action ? <TaskAction key={action} {...{ room, path, task, me, action, cancel, saved, source }} />
           : task ? <TaskDetail key={task.version} task={task} path={path} spaceId={spaceId} act={setAction} openArtifact={openArtifact} />
@@ -186,6 +187,7 @@ export default function ChatTasks({ room, path, spaceId, messageId, me, close, r
               <span><strong>{t.title}</strong><small className="muted">
                 {member(room, t.assignee_id)} · {t.steps.length ? t.step + '/' + t.steps.length + ' 步' : '人工核实'}
                 {t.review && t.status === 'review' ? ' · 待我验收' : t.mine && ['open', 'active'].includes(t.status) && ' · 待我处理'}
+                {t.assignment_issue && <strong className="red-text"> · 需检查分工</strong>}
               </small></span>
               <span className={'badge ' + (t.status === 'done' ? 'green' : 'orange')}>{statuses[t.status]}</span>
             </button>)}
