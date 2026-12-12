@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { workspace, enableModel } from './workspace.js';
 import { estimateCost } from '../shared/task-comparison.ts';
-import { readRound } from '../scripts/pilot-rounds.js';
+import { compareRounds, readRound } from '../scripts/pilot-rounds.js';
 
 async function trial(t, suffix, lead = 'owner') {
   const state = await workspace(t, suffix);
@@ -116,6 +116,48 @@ test('同类任务按原始分组比较，首轮退回后再通过不算首轮�
   db.prepare('UPDATE chat_task_events SET at_ms=at_ms-? WHERE task_id=?').run(8 * 86400000, manual.id);
   assert.equal((await summary(owner, '7')).total, 4);
   assert.equal((await summary(owner, '30')).total, 5);
+});
+
+test('两轮工单由同一群的管理者分标签导出，保留首轮退回和失败重试，统计窗口重叠仍分开取样', async t => {
+  const { owner, make, change, run, summary, download, localStep, modelStep } = await trial(t, 'pilot-round-trip');
+  const files = [];
+  for (const round of [1, 2]) {
+    const tag = '轮次' + round;
+    const { id } = await make([], tag);
+    await change(id, 1, 'submit', { content: '保修答复' });
+    if (round === 1) {
+      await change(id, 2, 'return', { note: '核实例外条款', return_category: 'coverage' });
+      await change(id, 3, 'submit', { content: '补齐条件' });
+      await change(id, 4, 'approve');
+    } else await change(id, 2, 'approve');
+    const single = await make([modelStep], tag);
+    await run(single.id, 1);
+    await change(single.id, 3, 'approve');
+    const multi = await make([localStep, { ...modelStep, q: '保修' }], tag);
+    await run(multi.id, 1);
+    if (round === 1) {
+      await run(multi.id, 3, 409);
+      await run(multi.id, 5);
+      await change(multi.id, 7, 'approve');
+    } else {
+      await run(multi.id, 3);
+      await change(multi.id, 5, 'approve');
+    }
+    const data = await summary(owner, '30', 200, tag);
+    assert.equal(data.total, 3);
+    const { csv } = await download(owner, data, tag);
+    assert.doesNotMatch(csv, /轮次|客户|保修|条款/);
+    files.push(csv);
+  }
+  const result = compareRounds(readRound(files[0]), readRound(files[1], 2));
+  const [manual, single, multi] = result.groups;
+  assert.equal(manual.delta.first_rate_pp, 100);
+  assert.equal(manual.baseline.return_reasons.coverage, 1);
+  assert.equal(manual.current.returns, 0);
+  assert.equal(single.baseline.missing, 2);
+  assert.equal(single.delta.tokens_per_task, null);
+  assert.deepEqual([multi.baseline.failures, multi.current.failures], [1, 0]);
+  assert.equal(result.notes.some(note => note.includes('重叠')), true);
 });
 
 test('失去任一历史依据时整单退出对比，撤权不会留下单独的标签或计量', async t => {
