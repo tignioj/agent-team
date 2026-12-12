@@ -79,6 +79,26 @@ npm run eval:business -- --split all --aliases test/fixtures/business-aliases.js
 | required | 能回答时列出全部必需引文。每项为 `[文档标识, 修订号, 原文连续片段]`。只有命中的可见引用本身含有对应原文才计入覆盖。同题所有必需片段均命中才算完整 |
 | reason | 不能回答时省略 required，指定 absent 无资料、insufficient 有相关资料但不足、restricted 限本地或 unpublished 尚未发布 |
 
+### 分团队导出问题和导入回答
+
+要单独评估回答质量，可用同一次检索的片段生成[离线作答表](../test/evaluation/answers.js)。在受控目录使用获准的脱敏材料。建议为两个团队分别执行，`--team support` 只出受限的售后题，`--team product` 包含产品团队可见的本地资料。省略 `--team` 会包括两方，合并文件只适合有权访问全部材料的评测人。
+
+```sh
+mkdir -p output/evaluation
+npm run eval:business -- --team support --packet-out output/evaluation/support.json
+# 在副本 support-filled.json 中填入逐题回答和可选用量
+npm run eval:business -- --team support --answers-in output/evaluation/support-filled.json \
+  --review-out output/evaluation/support-review.json
+# 复核后用同一份作答表核对
+npm run eval:business -- --team support --answers-in output/evaluation/support-filled.json \
+  --review-in output/evaluation/support-review.json
+```
+
+1. 作答表包含统一说明、题号、团队、题目、编号片段和校验值。它省略本地摘录回答、题目可答性、评分依据、文件名和文档标识。给答题人逐题提供说明、问题和该题的 `documents`。每题独立，不沿用上一题的引文编号。
+2. 保留全部题目。只改每项的 `answer` 和 `tokens`。前者为 1 至 32,000 字的 Markdown 回答，事实使用 `[1]` 或 `[1][2]` 标注。资料不足时写明无法确认。后者为该题已知的 Token 总数，未提供时保留 `null`。程序不调用模型，无法核验填报用量或回答来源。
+3. 导入时重新执行本地检索与授权检查，按题号逐项核对问题、团队、分组、版本、检索配置、引用身份及片段顺序。表格可重新排序，缺题、重复、配置或证据变化会整表拒绝。校验值用于发现错配，无法证明作答者身份。作答表和复核表上限各为 32 MiB，命令只写入新文件。
+4. 原检索分数保持独立。`--json` 中的 `overall.answers` 列出实际引用的必需片段数、完整覆盖题数、相对检索损失覆盖的题号、用量填报范围和总数。编号越界或 Markdown 格式无法解析时，该题引用覆盖记零，单列 `invalid`。代码、删除线和图片说明中的编号不计入。未引用与拒答分开记录。段落缺标只作复核提示，标题和表头不计入段落。检索 P95 不含外部作答时间。
+
 ### 人工复核
 
 默认摘要不含问题、回答或原文。复核表会写入这些内容，请仅在受控目录保管。程序只创建新文件，拒绝覆盖旧表。导入时须保持相同题库、分组、检索方式和实际回答。若引文、答案或版本有变化，重新生成一份。
@@ -101,7 +121,7 @@ npm run eval:business -- --review-in output/evaluation/review.json
 }
 ```
 
-[计分](../test/evaluation/score.js)只对已复核事实计算支持率。正确拒答率的分母是已复核的不可答题，分子为其中明确拒答的题数。未复核时显示空值。无命中情况单列，不能视为模型正确拒答。P95 覆盖本机 HTTP 往返、鉴权、检索、生成摘录和运行记账，排除建库、索引和评测程序的检查。
+[计分](../test/evaluation/score.js)只对已复核事实计算支持率。正确拒答率的分母是已复核的不可答题，分子为其中明确拒答的题数。误拒答率统计已复核可答题中被拒答的比例。未复核时显示空值。无命中情况单列，不能视为模型正确拒答。P95 覆盖本机 HTTP 往返、鉴权、检索、生成摘录和运行记账，排除建库、索引和评测程序的检查。
 
 ## 资源与检索耗时
 

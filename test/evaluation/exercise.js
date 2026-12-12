@@ -26,8 +26,9 @@ function checkedRef(ref, path, documents, item) {
   return { doc: doc.id, revision: ref.revision, offset, length, snippet, cited };
 }
 
-async function exercise({ db, account, call }, suite, { mode, group, aliases }) {
-  const selected = suite.cases.filter(item => group === 'all' || item.split === group);
+async function exercise({ db, account, call }, suite, { mode, group, aliases, team: audience }) {
+  const selected = suite.cases.filter(item => (group === 'all' || item.split === group) &&
+    (audience === 'all' || item.team === audience));
   check(selected.length > 0, '当前分组没有题目');
   // Multiple passes in one process share an in-memory database. Keep each
   // pass in a separate tenant with its own users, grants and usage counters.
@@ -123,15 +124,17 @@ async function exercise({ db, account, call }, suite, { mode, group, aliases }) 
   const calls = db.prepare('SELECT count(*) AS n FROM agent_model_calls c JOIN agent_runs r ON r.id=c.run_id WHERE r.tenant_id=?')
     .get(owner.tenant_id).n;
   check(calls === 0, '离线评测不应包含模型调用');
-  return { rows, version, published, mode, group, controls: { expired: true, wrongVersion: true, revoked: true }, calls };
+  return { rows, version, published, mode, group, team: audience,
+    controls: { expired: true, wrongVersion: true, revoked: true }, calls };
 }
 
-export async function evaluate(input, { mode = 'hybrid', group = 'dev', aliases = [] } = {}) {
+export async function evaluate(input, { mode = 'hybrid', group = 'dev', aliases = [], team = 'all' } = {}) {
   const suite = validateSuite(input);
   check(['hybrid','exact'].includes(mode) && ['dev','holdout','all'].includes(group), '未知检索模式或分组');
+  check(['product','support','all'].includes(team), '未知团队');
   aliases = parseAliases(aliases);
   check(!aliases.length || mode === 'hybrid', '用语对照仅支持组合检索');
   const server = await isolatedServer();
-  try { return await exercise(server, suite, { mode, group, aliases }); }
+  try { return await exercise(server, suite, { mode, group, aliases, team }); }
   finally { await server.close(); }
 }

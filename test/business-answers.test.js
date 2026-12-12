@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { answerPacket, withAnswers } from './evaluation/answers.js';
+import { applyReviews, assess, reviewSheet, summarize } from './evaluation/score.js';
+
+function localRows() {
+  const sample = {
+    id: 'S1', team: 'support', split: 'dev', q: '两种部件保修多久', access: 'shared-search', version: 5, mode: 'hybrid',
+    relevant: ['home','charger'], required: [['home',1,'两年'],['charger',2,'六个月']], answer: '本地摘录不能带给答题人',
+    references: [
+      { doc: 'home', revision: 1, offset: 0, length: 2, snippet: '主机两年', cited: true },
+      { doc: 'charger', revision: 2, offset: 0, length: 3, snippet: '充电器六个月', cited: true },
+    ],
+  };
+  return [{ sample, metrics: assess(sample, sample.references), ms: 1 }];
+}
+
+test('作答只看可见片段，已命中与回答实际使用的引文分开计分，误拒答等人工复核', () => {
+  const rows = localRows();
+  const packet = answerPacket(rows);
+  const entry = packet.entries[0];
+  assert.deepEqual(Object.keys(entry.prompt).sort(), ['digest','documents','id','question','team']);
+  assert.deepEqual(entry.prompt.documents, [{ number: 1, excerpt: '主机两年' }, { number: 2, excerpt: '充电器六个月' }]);
+  assert.doesNotMatch(JSON.stringify(packet), /home|charger|本地摘录|shared-search|required|relevant|revision/);
+  entry.answer = '主机保修两年 [1]。\n\n另一部件无法核实。';
+  entry.tokens = 19;
+  const scored = withAnswers(rows, packet);
+  assert.deepEqual(scored[0].sample.references.map(r => r.cited), [true,false]);
+  assert.ok(rows[0].sample.references.every(r => r.cited));
+  const summary = summarize(scored);
+  assert.equal(summary.covered, 2);
+  assert.equal(summary.complete, 1);
+  assert.equal(summary.supported, null);
+  assert.equal(summary.falseRefusal, null);
+  assert.deepEqual(summary.answers, { count: 1, cited: 1, invalid: [], uncited: [], blocks: 2, unmarked: 1,
+    covered: 1, complete: 0, lostCoverage: ['S1'], tokens: 19, reported: 1 });
+  const sheet = reviewSheet(scored);
+  const fact = { claim: '主机保修两年', citations: [2], supported: true };
+  sheet.entries[0].review = { decision: 'answered', facts: [fact] };
+  assert.throws(() => applyReviews(scored, sheet), /复核标记/);
+  fact.citations = [1];
+  applyReviews(scored, sheet);
+  assert.equal(summarize(scored).supported, 1);
+  assert.equal(summarize(scored).falseRefusal, 0);
+  entry.answer = '主机两年 [1]，充电器六个月 [2]。';
+  assert.equal(summarize(withAnswers(rows, packet)).answers.complete, 1);
+  assert.throws(() => applyReviews(withAnswers(rows, packet), sheet), /重新生成/);
+  assert.throws(() => applyReviews(rows, sheet), /重新生成/);
+});
+
+test('回答沿用可见 Markdown 引文规则，编号非法时整题不计覆盖，未报用量不记零', () => {
+  const rows = localRows();
+  const packet = answerPacket(rows);
+  function score(answer) {
+    packet.entries[0].answer = answer;
+    return summarize(withAnswers(rows, packet)).answers;
+  }
+  for (const invalid of ['主机两年 [1] [3]', '主机 [0]', '保修 [1,2]', '正文\n'.repeat(4100)]) {
+    const result = score(invalid);
+    assert.deepEqual(result.invalid, ['S1']);
+    assert.equal(result.covered, 0);
+    assert.equal(result.tokens, null);
+    assert.equal(result.reported, 0);
+    assert.deepEqual(result.uncited, []);
+  }
+  const hidden = score('示例 `[1]` 和 ~~[2]~~。');
+  assert.deepEqual(hidden.uncited, ['S1']);
+  assert.deepEqual(hidden.invalid, []);
+  assert.equal(hidden.covered, 0);
+  packet.entries[0].tokens = 0;
+  assert.equal(score('无法确认').tokens, 0);
+});
+
+test('作答表按原始路径、用语对照、版本与题目绑定，拒绝越界用量和被替换的片段', () => {
+  const rows = localRows();
+  const packet = answerPacket(rows);
+  const entry = packet.entries[0];
+  const score = () => withAnswers(rows, packet);
+  for (const answer of [null, '', ' ', {}, 'a\0b', '甲'.repeat(32001), '\ud800']) {
+    entry.answer = answer;
+    assert.throws(score, /有效回答/);
+  }
+  entry.answer = '无法确认';
+  for (const tokens of [-1, 1.2, '1', 1e10]) {
+    entry.tokens = tokens;
+    assert.throws(score, /用量格式/);
+  }
+  entry.tokens = null;
+  for (const change of [{ version: 6 }, { access: 'local-owner' }, { aliasesHash: 'a' }, { split: 'holdout' },
+    { mode: 'exact' }, { q: '另一题' }, { team: 'product' }]) {
+    const next = structuredClone(rows);
+    Object.assign(next[0].sample, change);
+    assert.throws(() => withAnswers(next, packet), /重新导出/);
+  }
+  assert.throws(() => withAnswers(rows, { ...packet, extra: true }), /作答表格式/);
+  entry.prompt.documents.reverse();
+  assert.throws(score, /重新导出/);
+  entry.prompt.documents.reverse();
+  entry.prompt.documents[0].excerpt = '替换证据';
+  assert.throws(score, /重新导出/);
+});
+
+test('售后作答与人工复核离线往返，不泄露本地或未发布内容，拒绝重复、答案漂移和跨组混用', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'team-answers-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cli = (...args) => spawnSync(process.execPath, ['scripts/evaluate-business.js', '--json', ...args], {
+    encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1', DB_PATH: join(dir, 'production.sqlite') },
+  });
+  const run = (...args) => cli('--team', 'support', ...args);
+  const packet = join(dir, 'questions.json'), answers = join(dir, 'answers.json'), review = join(dir, 'review.json');
+  assert.equal(run('--packet-out', packet).status, 0);
+  if (process.platform !== 'win32') assert.equal(statSync(packet).mode & 0o077, 0);
+  const raw = readFileSync(packet, 'utf8');
+  assert.doesNotMatch(raw, /飞鸟试点|十日内归还|四天|加急配送目前|relevant|reason|access|\.md/);
+  const prompts = JSON.parse(raw);
+  assert.equal(prompts.entries.length, 16);
+  assert.ok(prompts.entries.every(({ prompt, answer }) => prompt.team === 'support' && answer === null));
+  assert.match(prompts.entries[0].prompt.documents[0].excerpt, /预计五天/);
+  assert.match(run('--packet-out', packet).stderr, /已存在/);
+  assert.match(run('--packet-out', packet, '--review-out', review).stderr, /单独导出/);
+  assert.match(run('--answers-in', packet).stderr, /缺少有效回答/);
+  for (const entry of prompts.entries) {
+    entry.answer = entry.prompt.id === 'S01' ? '偏远地区预计五天 [1]。' : '无法确认';
+  }
+  prompts.entries[0].tokens = 34;
+  prompts.entries[1].answer = '编号无效 [80]';
+  prompts.entries.reverse();
+  writeFileSync(answers, JSON.stringify(prompts));
+  const result = run('--answers-in', answers, '--review-out', review);
+  assert.equal(result.status, 0, result.stderr);
+  const { overall, calls } = JSON.parse(result.stdout);
+  assert.equal(calls, 0);
+  assert.equal(overall.covered, 10);
+  assert.equal(overall.answers.covered, 1);
+  assert.equal(overall.answers.tokens, 34);
+  assert.deepEqual(overall.answers.invalid, ['S02']);
+  assert.doesNotMatch(result.stdout, /预计五天|无法确认|偏远地区|digest|example.test/);
+  const sheet = JSON.parse(readFileSync(review, 'utf8'));
+  const find = id => sheet.entries.find(e => e.sample.id === id);
+  find('S01').review = { decision: 'answered', facts: [{ claim: '偏远地区预计五天', supported: true, citations: [1] }] };
+  find('S03').review = find('S14').review = { decision: 'declined', facts: [] };
+  writeFileSync(review, JSON.stringify(sheet));
+  const replay = () => run('--answers-in', answers, '--review-in', review);
+  const judged = JSON.parse(replay().stdout).overall;
+  assert.deepEqual([judged.reviewed, judged.supported, judged.correctRefusal, judged.falseRefusal], [3,1,1,.5]);
+  assert.match(cli('--team', 'product', '--answers-in', answers).stderr, /重新导出/);
+  assert.match(run('--review-in', review).stderr, /重新生成/);
+  prompts.entries[0].answer = '已改动';
+  writeFileSync(answers, JSON.stringify(prompts));
+  assert.match(replay().stderr, /重新生成/);
+  prompts.entries[0] = prompts.entries[1];
+  writeFileSync(answers, JSON.stringify(prompts));
+  assert.match(replay().stderr, /重新导出/);
+  assert.equal(statSync(join(dir, 'production.sqlite'), { throwIfNoEntry: false }), undefined);
+});

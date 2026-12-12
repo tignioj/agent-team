@@ -112,12 +112,29 @@ export function applyReviews(rows, sheet) {
 
 const sum = (rows, select) => rows.reduce((total, row) => total + select(row), 0);
 const ratio = (a, b) => b ? a / b : null;
+
+function answerSummary(rows, answerable) {
+  const valid = rows.filter(r => !r.sample.imported.invalid);
+  const reported = rows.filter(r => r.sample.imported.tokens !== null);
+  const marked = valid.filter(r => r.sample.references.some(ref => ref.cited));
+  return {
+    count: rows.length, cited: marked.length,
+    invalid: rows.filter(r => r.sample.imported.invalid).map(r => r.sample.id),
+    uncited: valid.filter(r => !r.sample.references.some(ref => ref.cited)).map(r => r.sample.id),
+    blocks: sum(valid, r => r.sample.imported.blocks), unmarked: sum(valid, r => r.sample.imported.unmarked),
+    covered: sum(answerable, r => r.citations.covered), complete: answerable.filter(r => r.citations.complete).length,
+    lostCoverage: answerable.filter(r => r.citations.covered < r.metrics.covered).map(r => r.sample.id),
+    reported: reported.length, tokens: reported.length ? sum(reported, r => r.sample.imported.tokens) : null,
+  };
+}
+
 export function summarize(rows) {
   const relevant = rows.filter(r => r.metrics.recall !== null);
   const answerable = rows.filter(r => r.sample.required);
   const negatives = rows.filter(r => r.sample.reason);
   const reviewed = rows.filter(r => r.review);
   const judged = reviewed.filter(r => r.sample.reason);
+  const judgedPositive = reviewed.filter(r => r.sample.required);
   const facts = reviewed.flatMap(r => r.review.facts);
   const latency = rows.map(r => r.ms).sort((a, b) => a - b);
   const reasonsCovered = reasons.map(why => {
@@ -125,6 +142,7 @@ export function summarize(rows) {
     return [why, { count: group.length, empty: group.filter(r => r.metrics.empty).length }];
   });
   return {
+    ...(rows.length && rows.every(row => row.citations) && { answers: answerSummary(rows, answerable) }),
     count: rows.length, relevant: relevant.length, first: relevant.filter(r => r.metrics.rank === 1).length,
     recall5: ratio(sum(relevant, r => r.metrics.recall), relevant.length),
     mrr5: ratio(sum(relevant, r => r.metrics.rank ? 1 / r.metrics.rank : 0), relevant.length),
@@ -134,6 +152,8 @@ export function summarize(rows) {
     byReason: Object.fromEntries(reasonsCovered),
     reviewed: reviewed.length, judgedNegative: judged.length,
     correctRefusal: ratio(judged.filter(r => r.review.decision === 'declined').length, judged.length),
+    judgedPositive: judgedPositive.length,
+    falseRefusal: ratio(judgedPositive.filter(r => r.review.decision === 'declined').length, judgedPositive.length),
     facts: facts.length, supported: ratio(facts.filter(f => f.supported).length, facts.length),
     p95ms: latency[Math.ceil(rows.length * .95) - 1] ?? null,
     incomplete: answerable.filter(r => !r.metrics.complete).map(r => r.sample.id),
