@@ -28,3 +28,13 @@ test('并发演练启动独立服务，验证每类前台请求、后台索引�
   assert.ok(data.jobs.exports_drained_ms >= data.jobs.exports_queued_ms);
   await assert.rejects(report('concurrent', ['--imports','33']), /--imports/);
 });
+
+test('双团队恢复演练检查快照后变更、任务中断、外部对账与凭据更新', async () => {
+  const row = await report('recovery');
+  assert.ok(row.snapshot_bytes > 0);
+  assert.ok(row.after_backup_ms <= row.backup_start_to_crash_ms);
+  assert.ok(row.restore_ms + row.verify_restored_ms <= row.service_ready_ms);
+  assert.ok(row.service_ready_ms <= row.business_checked_ms && row.business_checked_ms <= row.source_revalidated_ms);
+  assert.deepEqual([row.missing_markers, row.revocations_reapplied, row.interrupted_steps,
+    row.reconciled_writes, row.replayed_requests], [1, 1, 1, 1, 0]);
+});

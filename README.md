@@ -37,6 +37,7 @@ npm start
 - `npm run eval:business -- --split all` 用两支团队的 48 道合成问题跑真实本地摘录和权限检查。可[导入脱敏题并逐条复核](docs/evaluation.md#按可见原文评测业务问题)，单独看文档召回、引文覆盖和人工判断。
 - `npm run bench:workspace` 在合成内存数据库中测量资源鉴权、分页、精确匹配和组合检索耗时。外部工具上线前可用 `npm run tools:check` 离线检查配置。
 - `npm run bench:concurrent` 启动临时磁盘库和本机模拟上游，比较[有无后台任务的并发请求](docs/operations.md#并发演练)，校验搜索、引用、同步、索引和导出结果。
+- `npm run drill:recovery` 在两个临时数据库之间执行[在线备份和故障恢复演练](docs/operations.md#双团队自动恢复演练)，核对中断的群任务、外部写入和备份后撤权。
 - 首次运行浏览器回归前用 `npx playwright install --only-shell chromium` 安装浏览器，再运行 `npm run test:browser`。设置 `SANDBOX_DOCKER_TEST=1` 可验证真实容器中的文件分析与表格导出。
 - `APP_DOCKER_TEST=1 npm test` 额外启动临时容器验证部署与回滚，需要可用的 Docker 和本地 `node:24-bookworm-slim` 镜像。正常运行时用 `APP_DOCKER=1 npm start` 开启应用服务。
 - `SANDBOX_DOCKER_TEST=1 npm test` 额外验证真实沙箱的文件隔离、进程回收与销毁，需要 Docker 和本地 `python:3.13-slim-bookworm` 镜像。实际接入还需[设置企业和服务](docs/sandbox-providers.md)，再由空间所有者启用。
