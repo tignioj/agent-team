@@ -1,4 +1,12 @@
 export const maxTaskSteps = 4;
+export const returnCategories = {
+  evidence: '依据不足', accuracy: '结论有误', coverage: '遗漏条件', version: '版本不符', format: '交付格式不符', other: '其他',
+} as const;
+export type ReturnCategory = keyof typeof returnCategories;
+export function isReturnCategory(value: unknown): value is ReturnCategory {
+  return typeof value === 'string' && Object.hasOwn(returnCategories, value);
+}
+
 export const taskStatuses = {
   open: '待处理', active: '进行中', running: '执行中', review: '待验收', done: '已完成', cancelled: '已取消',
 };

@@ -5,7 +5,7 @@ import { Citations, CitedReport } from './Citations.jsx';
 import TaskHistory, { failures } from './TaskHistory.jsx';
 import TaskComparison from './TaskComparison.jsx';
 import TaskPlan, { useTaskDraft } from './TaskPlan.jsx';
-import { isWorking, taskActions, taskStatuses } from '../shared/task-state.ts';
+import { isWorking, returnCategories, taskActions, taskStatuses } from '../shared/task-state.ts';
 
 const member = (room, id) => room.members.find(row => row.id === id)?.name ?? '成员已离开';
 
@@ -32,6 +32,7 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source, faile
     submit: '提交验收', approve: '确认通过', return: '退回重做', cancel: '取消任务' };
   async function save({ plan, ...form }) {
     const body = { ...form, action, ...(plan && { steps: JSON.parse(plan) }) };
+    if (body.return_category === '') delete body.return_category;
     if (action === 'create') {
       await api(path + '/tasks', { method: 'POST', body: { ...body, source_id: source.id, chat_version: room.version } });
     } else {
@@ -71,7 +72,14 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source, faile
         同意将原消息、上一步结果、步骤说明及命中资料发送给模型</label>}
     </>}
     {action === 'submit' && <label className="field">核实结果<textarea required name="content" maxLength={4000} rows={4} /></label>}
-    {action === 'return' && <label className="field">退回原因<textarea required name="note" maxLength={500} rows={3} /></label>}
+    {action === 'return' && <>
+      <label className="field">退回分类（选填）<select name="return_category" defaultValue="">
+        <option value="">未分类</option>
+        {Object.entries(returnCategories).map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+      </select></label>
+      <label className="field">退回原因<textarea required name="note" maxLength={500} rows={3} /></label>
+      <p className="muted small-text">分类会保留在执行记录和试点统计中。具体原因只显示在任务的当前验收意见中。</p>
+    </>}
     {action === 'approve' && <>
       <label className="field">验收说明（可选）<textarea name="note" maxLength={500} rows={2} /></label>
       {room.can_set_access && task.result?.agent_id && <>

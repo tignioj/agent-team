@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { History } from 'lucide-react';
 import { formatTime } from './ui.jsx';
 import { useWorkspaceData } from './workspace-data.js';
+import { returnCategories } from '../shared/task-state.ts';
 
 const labels = {
   create: '创建并分派', submit: '提交核实结果', replan: '重新编排', assign: '调整分工',
@@ -12,6 +13,7 @@ export const failures = { failed: '执行失败', stopped: '已停止', interrup
 function description(row) {
   const step = n => '第 ' + n + ' 步';
   if (row.kind === 'failed') return step(row.step + 1) + failures[row.reason];
+  if (row.kind === 'return' && row.return_category) return labels.return + ' · ' + returnCategories[row.return_category];
   if (row.kind === 'start') return '开始' + step(row.step + 1);
   if (row.kind === 'advance' || row.kind === 'ready') {
     return step(row.step) + '完成' + (row.kind === 'ready' ? '，送交验收' : '');

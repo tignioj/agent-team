@@ -9,6 +9,8 @@
 .pilot-table .group > * { border-top: 1px solid #c1d8ce; }
 .pilot-table strong { font-size: 15px; color: var(--accent); }
 .pilot ul { padding-left: 18px; color: var(--muted); line-height: 1.65; }
+.pilot-rework summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--accent); }
+.pilot-rework table, .pilot-rework p { margin-top: 10px; }
 @media (max-width: 540px) {
   .pilot-table :is(td, th) { font-size: 12px; padding: 8px 3px; }
   .pilot-filters { gap: 7px; }

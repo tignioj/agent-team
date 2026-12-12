@@ -1,4 +1,5 @@
-import type { TaskEventKind } from './task-state.ts';
+import { isReturnCategory } from './task-state.ts';
+import type { ReturnCategory, TaskEventKind } from './task-state.ts';
 
 export const workflows = ['manual', 'single', 'multi'] as const;
 type Workflow = typeof workflows[number];
@@ -10,6 +11,7 @@ interface TaskEvent {
   calls: number;
   reported: number;
   tokens: number;
+  return_category?: string | null;
 }
 
 interface Observation {
@@ -27,6 +29,9 @@ function percentile(values: number[], fraction: number) {
 
 function summarize(tasks: Observation[]) {
   const completed: number[] = [], submitted: number[] = [], reviews: number[] = [];
+  const rework: number[] = [];
+  const reasons: Partial<Record<ReturnCategory | 'unclassified', number>> = {};
+  let returnedTasks = 0, resubmitted = 0;
   let approved = 0, cancelled = 0, firstApproved = 0, decided = 0;
   let returns = 0, replanned = 0, attempts = 0, failures = 0, calls = 0, reported = 0, tokens = 0;
   for (const { events } of tasks) {
@@ -46,8 +51,20 @@ function summarize(tasks: Observation[]) {
       if (last.at_ms >= start) completed.push(last.at_ms - start);
     }
     if (events.some(event => event.kind === 'replan')) replanned++;
+    let returnedAt: number | undefined;
+    if (firstDecision?.kind === 'return') returnedTasks++;
     for (const event of events) {
-      if (event.kind === 'return') returns++;
+      if (event.kind === 'return') {
+        returns++;
+        const code = isReturnCategory(event.return_category) ? event.return_category : 'unclassified';
+        reasons[code] = (reasons[code] ?? 0) + 1;
+        returnedAt = event.at_ms;
+      } else if (returnedAt !== undefined && (event.kind === 'ready' || event.kind === 'submit')) {
+        // Assignment, replanning and failed steps remain part of this cycle.
+        resubmitted++;
+        if (event.at_ms >= returnedAt) rework.push(event.at_ms - returnedAt);
+        returnedAt = undefined;
+      }
       if (event.kind === 'failed') failures++;
       // Bill each attempt once, including requests made before a failure.
       if (event.kind !== 'start') continue;
@@ -60,6 +77,8 @@ function summarize(tasks: Observation[]) {
   return {
     tasks: tasks.length, approved, cancelled, pending: tasks.length - approved - cancelled,
     decided, first_approved: firstApproved, returns, replanned, attempts, failures, calls, reported, tokens,
+    returned_tasks: returnedTasks, return_reasons: reasons, resubmitted, rework_samples: rework.length,
+    rework_p50_ms: percentile(rework, .5),
     submit_p50_ms: percentile(submitted, .5), review_p50_ms: percentile(reviews, .5),
     completion_p50_ms: percentile(completed, .5), completion_p95_ms: percentile(completed, .95),
   };

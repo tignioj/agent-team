@@ -332,12 +332,15 @@ test('执行记录按版本保留，失败只重试当前步，旧版、越权�
   assert.equal(history.next, null);
   assert.doesNotMatch(JSON.stringify(history), /外部答复内容|开票|保修|未提供引用|run_id|message_id|actor_id/);
   assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM chat_task_events WHERE task_id=?').all(task.id)), /开票|保修|未提供引用/);
-  await request(owner, 'PUT', url, { version: 7, action: 'return', note: '补充规则' });
+  await request(owner, 'PUT', url, { version: 7, action: 'return', note: '补充规则', return_category: 'coverage' });
   await request(owner, 'PUT', '/resources/' + kb.id + '/members/' + editor.id, { version: 0, access: 'none' });
   const after = await events(editor, 8);
   assert.deepEqual(after.items[0], { version: 8, restricted: true });
   assert.deepEqual(after.items[1], { version: 7, restricted: true });
-  assert.equal((await events(owner, 8)).items[0].kind, 'return');
+  const visible = await events(owner, 8);
+  assert.equal(visible.items[0].kind, 'return');
+  assert.equal(visible.items[0].return_category, 'coverage');
+  assert.doesNotMatch(JSON.stringify(visible), /补充规则/);
 });
 
 test('历史记录核对群成员、消息来源和版本，支持分页，老任务不补造时间', async t => {

@@ -315,6 +315,20 @@ test('快照核对群任务进度、消息归属和执行记录，兼容没有�
       assert.equal(live.prepare('SELECT status FROM chat_tasks WHERE id=?').get(task.id).status, 'done');
     } finally { live.close(); }
   }
+  const beforeCategories = good + '.pre-category';
+  await copyFile(good, beforeCategories);
+  const old = new DatabaseSync(beforeCategories);
+  try { old.exec('ALTER TABLE chat_task_events DROP COLUMN return_category'); } finally { old.close(); }
+  const raw = await readFile(beforeCategories);
+  const upgraded = await cli(beforeCategories, 'restore', beforeCategories, beforeCategories + '.out');
+  assert.match(upgraded.stdout, /旧版数据库已在临时副本完成迁移校验/);
+  assert.deepEqual(await readFile(beforeCategories), raw);
+  const restored = new DatabaseSync(beforeCategories + '.out', { readOnly: true });
+  try {
+    const decision = restored.prepare("SELECT return_category FROM chat_task_events WHERE task_id=? AND kind='return'").get(task.id);
+    assert.equal(decision.return_category, null);
+    assert.equal(restored.prepare('SELECT count(*) n FROM chat_task_events WHERE task_id=?').get(task.id).n, 7);
+  } finally { restored.close(); }
 });
 
 test('备份逐层核对群引用、原运行和文档修订，跨群同样的空依赖不能混用', async t => {

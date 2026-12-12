@@ -281,7 +281,17 @@ test('管理者按试点标签对比三种流程，费用只按本页输入和�
     let version = task.version;
     if (!n) {
       await api(admin, 'PUT', url, { version: version++, action: 'submit', content: '人工结论' });
-      await api(owner, 'PUT', url, { version: version++, action: 'return', note: '核对原件' });
+      await owner.goto(base);
+      await button(owner, '群聊').click();
+      await button(owner, '群任务 · 1').click();
+      const board = owner.getByRole('dialog');
+      await board.getByText('保修任务 0', { exact: true }).click();
+      await button(board, '退回').click();
+      await board.getByLabel('退回分类（选填）').selectOption({ label: '依据不足' });
+      await board.getByLabel('退回原因').fill('核对原件');
+      const returned = owner.waitForResponse(r => r.url().endsWith(url) && r.request().method() === 'PUT');
+      await button(board, '退回重做').click();
+      version = (await (await returned).json()).version;
       await api(admin, 'PUT', url, { version: version++, action: 'submit', content: '已复核原件' });
     }
     for (let i = 0; i < n; i++) version = (await post(admin, url + '/run', { version, confirm_model: true })).version;
@@ -291,6 +301,11 @@ test('管理者按试点标签对比三种流程，费用只按本页输入和�
   await button(owner, '群聊').click();
   await button(owner, '群任务 · 1').click();
   const d = owner.getByRole('dialog');
+  await d.getByText('保修任务 0', { exact: true }).click();
+  await button(d, '查看执行记录').click();
+  await d.getByText('退回重做 · 依据不足', { exact: true }).waitFor();
+  assert.equal(await d.getByText('核对原件').count(), 0);
+  await button(d, '全部任务').click();
   await button(d, '试点对比').click();
   const table = d.getByRole('table', { name: '试点指标对比' });
   const cells = text => table.getByRole('row').filter({ hasText: text }).locator('td').allTextContents();
@@ -308,6 +323,17 @@ test('管理者按试点标签对比三种流程，费用只按本页输入和�
   await table.scrollIntoViewIfNeeded();
   assert.ok(await d.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   if (process.env.BROWSER_SCREENS) await owner.screenshot({ path: 'output/playwright/compare-pilot-mobile.png' });
+  await d.getByText(/退回原因与重做耗时/).click();
+  const rework = d.getByRole('table', { name: '退回情况对比' });
+  await rework.scrollIntoViewIfNeeded();
+  const counts = text => rework.getByRole('row').filter({ hasText: text }).locator('td').allTextContents();
+  assert.deepEqual(await counts('依据不足'), ['1','0','0']);
+  assert.deepEqual(await counts('再送验 / 退回'), ['1 / 1','0 / 0','0 / 0']);
+  assert.equal(await d.getByText('核对原件').count(), 0);
+  assert.ok(await d.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  if (process.env.BROWSER_SCREENS) await owner.screenshot({ path: 'output/playwright/pilot-rework-mobile.png' });
+  await d.getByLabel('试点标签').selectOption('例外');
+  assert.equal(await rework.count(), 0);
   await button(d, '返回群任务').click();
   await button(d, '试点对比').click();
   assert.equal(await d.getByLabel(/每百万 Token/).inputValue(), '');

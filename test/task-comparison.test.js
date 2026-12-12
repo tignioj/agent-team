@@ -24,7 +24,7 @@ async function trial(t, suffix, lead = 'owner') {
     { action, version, ...extra });
   const summary = (actor = owner, days = '30', status) => request(actor, 'GET',
     path + '/tasks/comparison?days=' + days, undefined, status);
-  return { ...state, calls, make, run, change, summary, localStep, modelStep };
+  return { ...state, chat: path, calls, make, run, change, summary, localStep, modelStep };
 }
 
 test('同类任务按原始分组比较，首轮退回后再通过不算首轮成功，重试和规划请求计费一次', async t => {
@@ -63,6 +63,8 @@ test('同类任务按原始分组比较，首轮退回后再通过不算首轮�
   assert.equal(sample.total, 3);
   const [a,b,c] = sample.summary;
   assert.deepEqual([a.tasks, a.decided, a.first_approved, a.approved, a.returns, a.attempts], [1,1,0,1,1,0]);
+  assert.deepEqual(a.return_reasons, { unclassified: 1 });
+  assert.deepEqual([a.returned_tasks, a.resubmitted, a.rework_samples, a.rework_p50_ms], [1,1,1,1500]);
   assert.deepEqual([a.submit_p50_ms, a.review_p50_ms, a.completion_p50_ms], [1500,1500,6000]);
   assert.deepEqual([b.mode, b.first_approved, b.attempts, b.calls, b.reported, b.tokens], ['single',1,1,2,2,246]);
   assert.deepEqual([c.mode, c.approved, c.attempts, c.failures, c.calls, c.reported], ['multi',1,3,1,2,0]);
@@ -84,14 +86,15 @@ test('失去任一历史依据时整单退出对比，撤权不会留下单独�
   const { owner, editor, kb, db, request, make, run, change, summary, localStep } = await trial(t, 'comparison-acl', 'editor');
   const task = await make([localStep], '受限业务');
   await run(task.id, 1);
-  await change(task.id, 3, 'return', { note: '补充' });
+  await change(task.id, 3, 'return', { note: '补充', return_category: 'evidence' });
   await change(task.id, 4, 'replan', { steps: [] });
   const manual = await make([], '原有手工任务');
   assert.equal((await summary(editor)).total, 2);
   await request(owner, 'PUT', '/resources/' + kb.id + '/members/' + editor.id, { version: 0, access: 'none' });
   const trimmed = await summary(editor);
   assert.equal(trimmed.total, 1);
-  assert.doesNotMatch(JSON.stringify(trimmed), /受限业务/);
+  assert.doesNotMatch(JSON.stringify(trimmed), /受限业务|evidence/);
+  assert.deepEqual((await summary(owner)).overall[1].return_reasons, { evidence: 1 });
   assert.equal((await summary(owner)).total, 2);
   db.prepare('DELETE FROM chat_task_events WHERE task_id=?').run(manual.id);
   assert.deepEqual((await summary(editor)).groups, []);
@@ -144,4 +147,38 @@ test('同样条数但流转不成立的执行记录不能计入完成率、用�
   assert.equal(result.total, 1);
   assert.deepEqual(result.groups.map(row => row.label), ['正常']);
   assert.equal(result.overall[0].approved, 0);
+});
+
+test('退回按事件计数，跨改编排核对再次送验，取消与时钟回退不扭曲重做耗时', async t => {
+  const { make, change, run, localStep, summary, db, chat, request, owner, editor } = await trial(t, 'review-reasons');
+  const { id } = await make([]);
+  const url = chat + '/tasks/' + id;
+  await change(id, 1, 'submit', { content: '第一次' });
+  const note = '只留在当前任务的私有评语';
+  for (const return_category of ['constructor','__proto__','自编内容', [], {}, 2]) {
+    await request(owner, 'PUT', url, { version: 2, action: 'return', note, return_category }, 400);
+  }
+  await request(owner, 'PUT', url, { version: 2, action: 'approve', note, return_category: 'accuracy' }, 400);
+  await request(editor, 'PUT', url, { version: 2, action: 'return', note, return_category: 'accuracy' }, 403);
+  await change(id, 2, 'return', { note, return_category: 'accuracy' });
+  await change(id, 3, 'replan', { steps: [localStep] });
+  await run(id, 4);
+  await change(id, 6, 'return', { note, return_category: 'evidence' });
+  await run(id, 7);
+  await change(id, 9, 'return', { note, return_category: 'evidence' });
+  await change(id, 10, 'cancel');
+  const stamp = Date.now() - 40000;
+  db.prepare('UPDATE chat_task_events SET at_ms=?+version*1000 WHERE task_id=?').run(stamp, id);
+  const read = async () => (await summary()).groups[0].summary[0];
+  const first = await read();
+  assert.deepEqual([first.returned_tasks, first.returns, first.resubmitted, first.rework_samples], [1,3,2,2]);
+  assert.deepEqual(first.return_reasons, { accuracy: 1, evidence: 2 });
+  assert.equal(first.rework_p50_ms, 2000);
+  const history = await request(owner, 'GET', url + '/history?version=11');
+  assert.deepEqual(history.items.filter(e => e.kind === 'return').map(e => e.return_category), ['evidence','evidence','accuracy']);
+  assert.ok(!JSON.stringify([first, history]).includes(note));
+  assert.throws(() => db.prepare("UPDATE chat_task_events SET return_category='other' WHERE task_id=? AND version=1").run(id), /CHECK/);
+  db.prepare('UPDATE chat_task_events SET at_ms=? WHERE task_id=? AND version=9').run(stamp, id);
+  const skew = await read();
+  assert.deepEqual([skew.resubmitted, skew.rework_samples, skew.rework_p50_ms], [2,1,3000]);
 });

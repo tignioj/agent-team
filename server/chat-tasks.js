@@ -13,7 +13,7 @@ import { taskEvent, taskHistory } from './task-history.js';
 import { taskComparison } from './task-comparison.js';
 import { pollingView } from './revalidated-view.js';
 import { parseTaskPlan, storedPlan } from './task-integrity.ts';
-import { isWorking, taskActions, transition } from '../shared/task-state.ts';
+import { isReturnCategory, isWorking, taskActions, transition } from '../shared/task-state.ts';
 
 function assignee(req, key) {
   if (!members(req.params.spaceId, req.params.chatId).some(m => m.id === key && m.role !== 'viewer')) {
@@ -166,6 +166,9 @@ function update(req) {
   const next = taskActions(task, steps.length, state).get(action);
   // A run must go through the separate execution endpoint and reserve a run ID.
   if (!next || action === 'run') fail(403, '当前身份或任务阶段不支持此操作，仅指定的独立验收人可通过或退回');
+  if (body.return_category != null && (action !== 'return' || !isReturnCategory(body.return_category))) {
+    fail(400, '退回时请选择有效的退回分类');
+  }
   // Withdrawing a stale task must remain possible after losing all evidence.
   // Do not load, return, or quote the restricted message in that case.
   const latest = action === 'cancel' ? null : messagesFor(req).requireMessage(task.latest_id);

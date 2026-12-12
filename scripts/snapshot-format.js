@@ -62,5 +62,5 @@ export function snapshotFormat(db) {
   }
   return { indexed: last >= 0, chats: last >= 2, taskPlans: last >= 3, taskHistory: last >= 5, legacy: last < groups.length - 1 ||
     !columns('data_connections').has('policy_version') || !columns('agent_runs').has('binding_trial') ||
-    !columns('chat_tasks').has('pilot') };
+    !columns('chat_tasks').has('pilot') || !columns('chat_task_events').has('return_category') };
 }

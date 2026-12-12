@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ChevronLeft } from 'lucide-react';
 import { estimateCost } from '../shared/task-comparison.ts';
+import { returnCategories } from '../shared/task-state.ts';
 import { useWorkspaceData } from './workspace-data.js';
 import './task-comparison.css';
 
@@ -24,7 +25,7 @@ function amount(row, price, divisor = 1) {
 }
 
 const figures = [
-  ['创建任务', row => row.tasks],
+  ['创建任务', row => row.tasks, true],
   ['首轮通过率', row => row.decided ? <strong>{decimal.format(100 * row.first_approved / row.decided)}%</strong> : '—'],
   ['通过 / 已判定', row => row.first_approved + ' / ' + row.decided],
   ['已完成', row => row.approved],
@@ -41,17 +42,39 @@ const figures = [
   ['未报用量请求', row => row.calls - row.reported],
 ];
 
+function Metrics({ title, rows, items, groups }) {
+  return <table className="pilot-table" aria-label={title}>
+    <thead><tr><th scope="col">指标</th>
+      {rows.map(row => <th key={row.mode} scope="col">{labels[row.mode]}</th>)}</tr></thead>
+    <tbody>{items.map(([heading, read, showEmpty], i) => <tr key={heading} className={groups.includes(i) ? 'group' : undefined}>
+      <th scope="row">{heading}</th>
+      {rows.map(row => <td key={row.mode}>{row.tasks || showEmpty ? read(row) : '—'}</td>)}
+    </tr>)}</tbody>
+  </table>;
+}
+
 function Results({ rows, price }) {
   const items = price && Number(price) >= 0 ? [...figures,
     ['估算模型费用', row => amount(row, price)], ['每任务估算', row => amount(row, price, row.tasks)]] : figures;
-  return <table className="pilot-table" aria-label="试点指标对比">
-    <thead><tr><th scope="col">指标</th>
-      {rows.map(row => <th key={row.mode} scope="col">{labels[row.mode]}</th>)}</tr></thead>
-    <tbody>{items.map(([title, read], i) => <tr key={title} className={[1,7,12,15].includes(i) ? 'group' : undefined}>
-      <th scope="row">{title}</th>
-      {rows.map(row => <td key={row.mode}>{row.tasks || i === 0 ? read(row) : '—'}</td>)}
-    </tr>)}</tbody>
-  </table>;
+  const total = rows.reduce((n, row) => n + row.returns, 0);
+  const categories = Object.entries({ ...returnCategories, unclassified: '未分类' })
+    .filter(([key]) => rows.some(row => row.return_reasons[key]));
+  const rework = [
+    ['退回任务数', row => row.returned_tasks],
+    ['再送验 / 退回', row => row.resubmitted + ' / ' + row.returns],
+    ['重做 P50', row => duration(row.rework_p50_ms)],
+    ['计时样本', row => row.rework_samples],
+    ...categories.map(([key, label]) => [label, row => row.return_reasons[key] ?? 0]),
+  ];
+  return <>
+    <Metrics title="试点指标对比" rows={rows} items={items} groups={[1,7,12,15]} />
+    {total > 0 && <details className="pilot-rework">
+      <summary>退回原因与重做耗时 · {total} 次退回</summary>
+      <Metrics title="退回情况对比" rows={rows} items={rework} groups={[4]} />
+      <p className="muted small-text">按每次退回记录验收人选择的主要原因。同一任务可多次退回。
+        重做从退回计至下一次送验，包含等待和失败重试。未再送验或时间顺序异常的记录不计入耗时。</p>
+    </details>}
+  </>;
 }
 
 export default function TaskComparison({ room, path, close }) {

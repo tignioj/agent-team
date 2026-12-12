@@ -20,7 +20,7 @@ export function taskComparison(req) {
     FROM chat_tasks t JOIN chat_task_events e ON e.task_id=t.id AND e.version=1 AND e.kind='create'
     WHERE t.chat_id=? AND t.tenant_id=? AND t.space_id=? AND e.at_ms>=?
     ORDER BY e.at_ms DESC,t.rowid DESC`).iterate(chat.id, req.user.tenant_id, req.params.spaceId, since);
-  const events = db.prepare(`SELECT e.version,e.kind,e.step,e.run_id,e.message_id,e.at_ms,e.planned,r.agent_id,
+  const events = db.prepare(`SELECT e.version,e.kind,e.step,e.run_id,e.message_id,e.at_ms,e.planned,e.return_category,r.agent_id,
       count(c.step) AS calls, count(c.total_tokens) AS reported, coalesce(sum(c.total_tokens),0) AS tokens
     FROM chat_task_events e LEFT JOIN agent_runs r ON e.kind='start' AND r.id=e.run_id
     LEFT JOIN agent_model_calls c ON c.run_id=r.id
