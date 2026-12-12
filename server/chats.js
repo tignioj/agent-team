@@ -7,6 +7,7 @@ import { messagesFor } from './chat-messages.js';
 import { registerTasks, taskList } from './chat-tasks.js';
 import { assignments, inbox } from './chat-inbox.js';
 import { runAgent } from './agents.js';
+import { pollingView } from './revalidated-view.js';
 
 function list(req) {
   const path = space(req);
@@ -188,11 +189,11 @@ async function send(req, res) {
 export default function registerChats(app) {
   const root = '/api/spaces/:spaceId/chats';
   registerTasks(app, root);
-  app.get(root, route(list));
-  app.get(root + '/options', route(options));
-  app.get(root + '/inbox', route(inbox));
+  app.get(root, pollingView(list));
+  app.get(root + '/options', pollingView(options));
+  app.get(root + '/inbox', pollingView(inbox));
   app.post(root, route(save));
-  app.get(root + '/:chatId', route(detail));
+  app.get(root + '/:chatId', pollingView(detail));
   app.put(root + '/:chatId', route(save));
   app.put(root + '/:chatId/access', route(setAccess));
   app.put(root + '/:chatId/leader', route(transferChat));

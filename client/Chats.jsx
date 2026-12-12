@@ -3,45 +3,16 @@ import { Bot, ListChecks, MessageCircle, MessagesSquare, Pencil, Plus, Search, S
 import { api, providerName, Avatar, Confirm, Empty, Form, formatTime, Modal, PageHeader, roleNames } from './ui.jsx';
 import { Citations, CitedReport } from './Citations.jsx';
 import ChatTasks from './ChatTasks.jsx';
+import { useWorkspaceData } from './workspace-data.js';
 import './chats.css';
 
-// Refresh whole pages so that revoking access also removes previously visible replies.
-function useChatData(path, interval, externalRevision) {
-  const [snapshot, setSnapshot] = useState({});
-  const [revision, setRevision] = useState(0);
-  useEffect(() => {
-    let timer, controller;
-    function cancel() {
-      clearTimeout(timer);
-      controller?.abort();
-    }
-    async function load() {
-      cancel();
-      if (document.hidden && interval) return;
-      controller = new AbortController();
-      const { signal } = controller;
-      try {
-        const data = await api(path, { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) });
-        if (!signal.aborted) setSnapshot({ path, data });
-      } catch (err) {
-        if (signal.aborted) return;
-        const error = err.name === 'TimeoutError' ? '群聊加载超时' : err.message;
-        // Keep unsent text through a network interruption. An access error clears the view.
-        setSnapshot(previous => err.status && err.status < 500 ? { error, status: err.status, path } : { ...previous, error });
-      } finally {
-        if (interval && !signal.aborted) timer = setTimeout(load, interval);
-      }
-    }
-    load();
-    if (interval) document.addEventListener('visibilitychange', load);
-    if (interval) window.addEventListener('focus', load);
-    return () => {
-      cancel();
-      document.removeEventListener('visibilitychange', load);
-      window.removeEventListener('focus', load);
-    };
-  }, [path, interval, revision, externalRevision]);
-  return { ...snapshot, refresh: () => setRevision(n => n + 1) };
+const preserveDraft = () => true;
+
+function useChatData(path, interval = 0, revision, retainPage = false) {
+  const state = useWorkspaceData(path, interval, revision, { retainOnOutage: preserveDraft, retainPage });
+  // An explicit retry must deliver a fresh snapshot even if a failed POST
+  // never reached the server and the current room is byte-for-byte identical.
+  return { ...state, refresh: () => state.reload({ force: true }) };
 }
 
 function Loading({ state }) {
@@ -323,7 +294,7 @@ function ChatRoom({ base, id, me, spaceId, updated, notify, openArtifact, revisi
   const [history, setHistory] = useState([]);
   const forceScroll = useRef(false);
   const page = path + (history.length ? '?before=' + history.at(-1) : '');
-  const state = useChatData(page, 4000, revision);
+  const state = useChatData(page, 4000, revision, true);
   const room = state.data;
   function refresh() {
     state.refresh();

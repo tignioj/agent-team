@@ -161,3 +161,47 @@ test('MCP 个人令牌的版本独立于到期时间和知识库版本，旧页�
   await change('POST', next.token_version, 409);
   assert.equal((await read(base, owner, overview, rotated.tag)).data.endpoints[0].token_version, null);
 });
+
+test('空闲群聊和工作台不重传，群版本不变时任务指派和撤权均覆盖旧标记', async t => {
+  const { owner, editor, base, request, agent, root, kb } = await workspace(t, 'chat-view');
+  const chats = root + '/chats';
+  const room = await request(owner, 'POST', chats, { name: '售后', member_ids: [editor.id], agent_ids: [agent.id] });
+  const path = chats + '/' + room.id;
+  await request(owner, 'POST', path + '/messages', { content: '保修', version: 1, agent_id: agent.id });
+  const initial = await read(base, editor, path);
+  await read(base, editor, path, initial.tag, 304);
+  const source = initial.data.messages.at(-1);
+  const task = await request(owner, 'POST', path + '/tasks', { title: '跟进客户', source_id: source.id,
+    chat_version: 1, assignee_id: editor.id, reviewer_id: owner.id });
+  const busy = await read(base, editor, path, initial.tag);
+  assert.equal(busy.data.version, initial.data.version);
+  assert.equal(busy.data.tasks[0].id, task.id);
+  const inbox = chats + '/inbox?filter=work';
+  const work = root + '/workbench';
+  const history = path + '/tasks/' + task.id + '/history?version=1';
+  const comparison = path + '/tasks/comparison?days=7';
+  const views = new Map();
+  for (const url of [chats, chats + '/options', inbox, work, path, history, comparison]) {
+    const who = url === comparison ? owner : editor;
+    const { tag } = await read(base, who, url);
+    await read(base, who, url, tag, 304);
+    views.set(url, tag);
+  }
+  await read(base, editor, comparison, views.get(comparison), 403);
+  await request(owner, 'PUT', '/resources/' + kb.id + '/members/' + editor.id, { version: 0, access: 'none' });
+  for (const url of [chats, inbox, work, path]) {
+    const { data, tag } = await read(base, editor, url, views.get(url));
+    assert.doesNotMatch(JSON.stringify(data), /跟进客户|保修期两年|政策.md/);
+    if (url === path) {
+      assert.equal(data.version, initial.data.version);
+      assert.equal(data.tasks[0].restricted, true);
+      assert.equal(data.messages.at(-1).restricted, true);
+    }
+    await read(base, editor, url, tag, 304);
+    views.set(url, tag);
+  }
+  await read(base, editor, history, views.get(history), 403);
+  const member = (await request(owner, 'GET', root + '/members')).members.find(m => m.user_id === editor.id);
+  await request(owner, 'DELETE', root + '/members/' + editor.id, { version: member.version });
+  await read(base, editor, path, views.get(path), 403);
+});

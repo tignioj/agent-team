@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './ui.jsx';
 
-// Only retain results for the current actor's space and path. A local editor
-// may keep a draft through a temporary outage, never after an access denial.
-export function useWorkspaceData(path, interval = 30000, revision, { delay = 0, retainOnOutage } = {}) {
+// A paged chat can keep its composer mounted while loading history. Only
+// query parameters may differ. Never carry a page across rooms or spaces.
+function sameView(previous, path, retainPage) {
+  return previous === path || (retainPage && path && previous?.split('?')[0] === path.split('?')[0]);
+}
+
+export function useWorkspaceData(path, interval = 30000, revision, { delay = 0, retainOnOutage, retainPage } = {}) {
   const [snapshot, setSnapshot] = useState({});
   const view = useRef(null);
   const [refresh, request] = useState(0);
@@ -44,8 +48,8 @@ export function useWorkspaceData(path, interval = 30000, revision, { delay = 0, 
         const message = error.name === 'TimeoutError' ? '加载超时，请重试' : error.message;
         const outage = !error.status || error.status >= 500;
         setSnapshot(previous => {
-          const keep = outage && previous.path === path && previous.data && retainOnOutage?.(previous.data);
-          return { path, status: error.status, error: message, data: keep ? previous.data : undefined };
+          const keep = outage && sameView(previous.path, path, retainPage) && previous.data && retainOnOutage?.(previous.data);
+          return { path: keep ? previous.path : path, status: error.status, error: message, data: keep ? previous.data : undefined };
         });
       } finally {
         if (poll && !signal.aborted && interval) {
@@ -67,8 +71,8 @@ export function useWorkspaceData(path, interval = 30000, revision, { delay = 0, 
       window.removeEventListener('focus', load);
       window.removeEventListener('pageshow', restore);
     };
-  }, [path, interval, refresh, revision, delay, retainOnOutage]);
-  return snapshot.path === path ? { ...snapshot, reload } : { reload };
+  }, [path, interval, refresh, revision, delay, retainOnOutage, retainPage]);
+  return sameView(snapshot.path, path, retainPage) ? { ...snapshot, reload } : { reload };
 }
 
 export function useWorkspacePage(path, initial) {

@@ -11,6 +11,7 @@ import { indexStatus } from './document-access.js';
 import { indexWarning } from '../shared/source-status.ts';
 import { taskEvent, taskHistory } from './task-history.js';
 import { taskComparison } from './task-comparison.js';
+import { pollingView } from './revalidated-view.js';
 import { parseTaskPlan, storedPlan } from './task-integrity.ts';
 import { isWorking, taskActions, transition } from '../shared/task-state.ts';
 
@@ -260,8 +261,8 @@ async function advance(req, res) {
 export function registerTasks(app, root) {
   const path = root + '/:chatId/tasks';
   app.post(path, route(create));
-  app.get(path + '/comparison', route(taskComparison));
-  app.get(path + '/:taskId/history', route(taskHistory));
+  app.get(path + '/comparison', pollingView(taskComparison));
+  app.get(path + '/:taskId/history', pollingView(taskHistory));
   app.put(path + '/:taskId', route(update));
   app.get(path + '/:taskId/result', route(req => {
     const chat = chatFor(req);

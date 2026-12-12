@@ -1,4 +1,5 @@
-import { db, fail, requiredText, route } from './core.js';
+import { db, fail, requiredText } from './core.js';
+import { pollingView } from './revalidated-view.js';
 import { activeMember, resourceLookup, visibleResources } from './resource-access.js';
 import { assignments } from './chat-inbox.js';
 import { pendingPlans } from './pending-plans.js';
@@ -151,6 +152,6 @@ export function workbench(req) {
 
 export default function registerWorkbench(app) {
   const path = '/api/spaces/:spaceId/workbench';
-  app.get(path, route(workbench));
-  app.get(path + '/notifications', route(req => page(access(req), req.query.after, 20)));
+  app.get(path, pollingView(workbench));
+  app.get(path + '/notifications', pollingView(req => page(access(req), req.query.after, 20)));
 }

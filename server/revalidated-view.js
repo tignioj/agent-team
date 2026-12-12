@@ -13,7 +13,7 @@ export function readView(action, resolve) {
         .update(req.originalUrl).update('\0').update(body).digest('hex');
       const tag = '"' + token + '"';
       if (req.get('If-None-Match') === tag) return { tag };
-      audit(req, action, event);
+      if (action) audit(req, action, event);
       return { tag, body };
     });
     // The application keeps Cache-Control: no-store. Only the open view in
@@ -22,4 +22,9 @@ export function readView(action, resolve) {
     if (view.body === undefined) return res.status(304).end();
     res.type('application/json').send(view.body);
   };
+}
+
+// Preserve the audit policy of existing session-protected JSON routes.
+export function pollingView(resolve) {
+  return readView(null, req => ({ data: resolve(req) }));
 }

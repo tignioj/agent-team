@@ -223,6 +223,15 @@ test('工作台执行失败后刷新版本并重新确认，服务已成功但�
   const dialog = admin.getByRole('dialog');
   await button(dialog, '运行第 1 步').click();
   const confirm = dialog.getByLabel(/同意将原消息/);
+  // This request never reaches the server. The next room is identical,
+  // but an explicit status check must finish and allow a manual retry.
+  await admin.route('**/tasks/' + task.id + '/run', route => route.abort('failed'), { times: 1 });
+  await confirm.check();
+  await button(dialog, '执行本步骤').click();
+  await dialog.getByText(/没有收到执行结果/).waitFor();
+  assert.equal(calls.length, 0);
+  await button(dialog, '运行第 1 步').click();
+  assert.equal(await confirm.isChecked(), false);
   await confirm.check();
   await button(dialog, '执行本步骤').click();
   await dialog.getByText(/模型调用失败/).waitFor();
