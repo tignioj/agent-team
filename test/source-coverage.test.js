@@ -8,8 +8,9 @@ const { processNextIndex } = await import('../server/indexing.js');
 async function mixedLibrary(t, name, share = false) {
   const state = await workspace(t, name);
   const { request, owner, editor, root, kb, local, create, db } = state;
-  const remote = { ok: true, documents: [{ id: 'ex', name: '例外.md', content: '样机保修期只有三个月。' }] };
+  const remote = { ok: true, calls: 0, documents: [{ id: 'ex', name: '例外.md', content: '样机保修期只有三个月。' }] };
   const upstream = await service(t, async (_, res) => {
+    remote.calls++;
     if (remote.pause) {
       remote.pause.started.resolve();
       await remote.pause.finish.promise;
@@ -155,4 +156,43 @@ test('群任务对每个已执行步骤复查必需来源，验收与保存报�
   await approve(false, 409);
   await sync();
   assert.ok((await approve(true)).artifact);
+});
+
+test('导入关联丢失或串到其他来源时不退回本地文档，引用报告不可读，停止同步与正式发布', async t => {
+  const { request, owner, editor, local, here, docs, kb, root, db, expire, ask, sync, remote } = await mixedLibrary(t, 'lost-import');
+  const url = docs + '/search' + here + '&q=样机';
+  const query = () => request(editor, 'GET', url);
+  const imported = (await query()).results[0];
+  assert.equal(imported.name, '例外.md');
+  const report = '/resources/' + (await ask('file')).artifact.id + here;
+  assert.match((await request(editor, 'GET', report)).content, /三个月/);
+  const source = await request(owner, 'POST', root + '/sources', {
+    name: '另一来源', kind: 'api', url: 'https://docs.example.org/other',
+  });
+  const binding = await request(owner, 'POST', '/resources/' + kb.id + '/connectors',
+    { ...local, source_key: source.id, version: 3, required: false });
+  db.prepare('UPDATE data_connections SET expires_at=? WHERE id=?').run(Date.now() + 600000, binding.id);
+  expire();
+  assert.deepEqual((await query()).results, []);
+  const verify = async () => {
+    const search = await query();
+    assert.deepEqual(search.results, []);
+    assert.equal(search.index.gap, 'required');
+    const list = await request(editor, 'GET', docs + here);
+    assert.deepEqual(list.documents.map(d => d.name), ['政策.md']);
+    await request(editor, 'GET', docs + '/' + imported.id + here, undefined, 404);
+    await request(editor, 'GET', report, undefined, 403);
+    await ask('file', 409);
+    await sync(3, 409);
+    assert.equal(remote.calls, 1, '关联异常时不再访问外部来源');
+  };
+  const origin = db.prepare('SELECT connection_id FROM imported_documents WHERE document_id=?').get(imported.id);
+  const mark = db.prepare('UPDATE document_versions SET source_connection_id=? WHERE document_id=?');
+  mark.run(null, imported.id);
+  await verify();
+  mark.run(origin.connection_id, imported.id);
+  db.prepare('UPDATE imported_documents SET connection_id=? WHERE document_id=?').run(binding.id, imported.id);
+  await verify();
+  db.prepare('DELETE FROM imported_documents WHERE document_id=?').run(imported.id);
+  await verify();
 });

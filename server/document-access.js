@@ -1,4 +1,5 @@
 import { db, fail } from './core.js';
+import { mismatchedImport } from './import-history.js';
 
 // All item, listing and search endpoints share this snapshot and visibility rule.
 // Tightening a document to local also hides earlier publications. Sharing it
@@ -12,13 +13,17 @@ const inScope = `d.tenant_id = $tenant AND d.resource_id = $resource
   )))`;
 const unavailable = `(i.retired OR src.disconnected
   OR src.expires_at IS NULL OR src.expires_at <= unixepoch('subsec') * 1000)`;
-export const visible = `${inScope} AND NOT EXISTS (
-  SELECT 1 FROM imported_documents i JOIN data_connections src ON src.id = i.connection_id
-  WHERE i.document_id = d.document_id AND ${unavailable}
-)`;
+// An import needs two matching records. A missing or changed association
+// must not make it an ordinary document or borrow another source's TTL.
+export const visible = `${inScope} AND CASE WHEN d.source_connection_id IS NULL THEN
+    NOT EXISTS (SELECT 1 FROM imported_documents i WHERE i.document_id=d.document_id)
+  ELSE EXISTS (
+    SELECT 1 FROM imported_documents i JOIN data_connections src ON src.id=i.connection_id
+    WHERE i.document_id=d.document_id AND NOT ${mismatchedImport} AND NOT ${unavailable}
+  ) END`;
 const metadata = `d.document_id AS id, d.revision, d.name, d.size, d.scope,
   d.status, d.chunk_count, d.error, d.created_at,
-  EXISTS (SELECT 1 FROM imported_documents i WHERE i.document_id = d.document_id) AS imported`;
+  d.source_connection_id IS NOT NULL AS imported`;
 
 export function listDocuments(params) {
   return db.prepare(`SELECT ${metadata} FROM document_versions d
@@ -38,11 +43,12 @@ export function indexStatus(params) {
     FROM document_versions d WHERE ${visible} AND d.status<>'ready'`).get(params);
   // A suspended import vanishes from the searchable set. Only flag imports
   // belonging to this exact snapshot and scope. Never expose names or counts.
-  const gap = db.prepare(`SELECT src.required FROM data_connections src
-    JOIN imported_documents i ON i.connection_id=src.id
-    JOIN document_versions d ON d.tenant_id=i.tenant_id AND d.resource_id=i.resource_id AND d.document_id=i.document_id
-    WHERE src.tenant_id=$tenant AND src.resource_id=$resource AND ${inScope} AND ${unavailable}
-    ORDER BY src.required DESC LIMIT 1`).get(params);
+  const gap = db.prepare(`SELECT CASE WHEN ${mismatchedImport} THEN 1 ELSE src.required END AS required
+    FROM document_versions d LEFT JOIN imported_documents i ON i.document_id=d.document_id
+    LEFT JOIN data_connections src ON src.id=i.connection_id
+    WHERE ${inScope} AND (d.source_connection_id IS NOT NULL OR i.document_id IS NOT NULL)
+      AND (${mismatchedImport} OR ${unavailable})
+    ORDER BY 1 DESC LIMIT 1`).get(params);
   if (gap) status.gap = gap.required ? 'required' : 'optional';
   return status;
 }

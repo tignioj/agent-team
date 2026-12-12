@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { split } from '../server/chunks.ts';
+import { checkImportBindings, verifyImportCounts } from '../server/import-history.js';
 
 // A structurally valid SQLite file can still be missing a complete revision,
 // or have consistent FTS rows for the wrong chunks. Stream immutable content
@@ -47,7 +48,7 @@ function verifyDocumentHistory(db) {
   }
 }
 
-export function verifyContents(db, { indexed }) {
+export function verifyContents(db, { indexed, artifacts, importOrigins }) {
   if (db.prepare(`SELECT 1 FROM resources r WHERE NOT EXISTS (SELECT 1 FROM resource_versions v
       WHERE v.tenant_id=r.tenant_id AND v.resource_id=r.id AND v.version=r.version) LIMIT 1`).get()) {
     throw new Error('资源当前版本缺失');
@@ -61,6 +62,10 @@ export function verifyContents(db, { indexed }) {
   }
   if (!indexed) return;
   verifyDocumentHistory(db);
+  if (artifacts) {
+    if (importOrigins) checkImportBindings(db);
+    verifyImportCounts(db);
+  }
   const chunks = db.prepare('SELECT ordinal,offset,body FROM document_chunks WHERE version_id=? ORDER BY ordinal');
   for (const doc of db.prepare('SELECT id,content,size,digest,status,chunk_count FROM document_versions').iterate()) {
     if (Buffer.byteLength(doc.content) !== doc.size || !matches(doc)) {

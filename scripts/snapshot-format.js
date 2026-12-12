@@ -45,6 +45,8 @@ export function snapshotFormat(db) {
   // A removed module must not look like a clean pre-module installation.
   if (columns('resources').has('deleted_at') || columns('resource_versions').has('name')) last = Math.max(last, 0);
   if (columns('members').has('agent_access')) last = Math.max(last, 1);
+  const importOrigins = columns('document_versions').has('source_connection_id');
+  if (importOrigins) last = Math.max(last, 1);
   if (columns('data_connections').has('policy_version')) last = Math.max(last, 4);
   if (columns('chat_tasks').has('pilot') ||
       db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='chat_task_failure_history'").get()) {
@@ -71,8 +73,9 @@ export function snapshotFormat(db) {
     db.prepare('SELECT 1 FROM agent_conversations UNION ALL SELECT 1 FROM conversation_turns UNION ALL SELECT 1 FROM agent_runs LIMIT 1').get()) {
     throw new Error('个人对话缺少运行关联字段');
   }
-  const legacy = last < groups.length - 1 || !linked || !evidenceDigests || !turnDigests || !columns('data_connections').has('policy_version') ||
+  const legacy = last < groups.length - 1 || !linked || !evidenceDigests || !turnDigests || !importOrigins || !columns('data_connections').has('policy_version') ||
     !bindingTrials || !columns('chat_tasks').has('pilot') || !columns('chat_task_events').has('return_category');
   return { indexed: last >= 0, artifacts: last >= 1, chats: last >= 2, taskPlans: last >= 3, taskHistory: last >= 5,
-    conversations: last >= 3 && linked, turnDigests, bindingTrials, cited: columns('artifact_citations').has('cited'), evidenceDigests, legacy };
+    conversations: last >= 3 && linked, turnDigests, bindingTrials, cited: columns('artifact_citations').has('cited'),
+    evidenceDigests, importOrigins, legacy };
 }

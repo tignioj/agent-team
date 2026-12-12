@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { upgradeSources } from './source-upgrade.js';
+import { checkImportBindings, verifyImportCounts } from './import-history.js';
 import { databasePath } from './database-path.js';
 
 export { databasePath };
@@ -26,6 +27,13 @@ export function initialize() {
     addColumn('resources', 'evidence_digest', 'TEXT CHECK(evidence_digest IS NULL OR length(evidence_digest)=64)');
     addColumn('data_connections', 'required', 'INTEGER NOT NULL DEFAULT 1 CHECK(required IN (0,1))');
     addColumn('data_connections', 'policy_version', 'INTEGER NOT NULL DEFAULT 1');
+    if (addColumn('document_versions', 'source_connection_id', 'TEXT REFERENCES data_connections(id)')) {
+      verifyImportCounts(db);
+      db.exec(`UPDATE document_versions AS d SET source_connection_id=i.connection_id
+        FROM imported_documents i WHERE i.document_id=d.document_id
+          AND i.tenant_id=d.tenant_id AND i.resource_id=d.resource_id`);
+      checkImportBindings(db);
+    }
     if (legacyConnections) upgradeSources();
     db.exec('CREATE INDEX IF NOT EXISTS local_resource_order ON resources(tenant_id,space_id,updated_at) WHERE deleted_at IS NULL');
     addColumn('spaces', 'recovery_by', 'TEXT REFERENCES users(id)');

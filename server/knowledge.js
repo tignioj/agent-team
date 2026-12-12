@@ -1,4 +1,5 @@
 import { submitDraft } from './drafts.js';
+import { checkImportBindings } from './import-history.js';
 import { audit, checkVersion, db, digest, fail, id, requiredText, route } from './core.js';
 import { context, readVersion, recordVersion, requestedVersion, requireResource } from './resource-access.js';
 import { chunkSize, maxQueryLength } from './indexing.js';
@@ -40,7 +41,7 @@ function validateDocument(body, previous, canManage) {
   return { name, content, scope };
 }
 
-function insertRevision(req, resource, author, version, docId, previous, { name, content, scope }) {
+function insertRevision(req, resource, author, version, docId, previous, { name, content, scope }, connectionId = null) {
   const hash = digest(content);
   const tenant = author.tenant_id;
   const duplicate = db.prepare(`SELECT 1 FROM document_versions
@@ -49,10 +50,10 @@ function insertRevision(req, resource, author, version, docId, previous, { name,
     .get(tenant, resource.id, hash, name, docId);
   if (duplicate) fail(409, '当前版本已存在同名或内容相同的文档');
   db.prepare(`INSERT INTO document_versions (tenant_id, resource_id, document_id, revision,
-    valid_from, scope, name, content, size, digest, author_id, index_user_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    valid_from, scope, name, content, size, digest, author_id, index_user_id, source_connection_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(tenant, resource.id, docId, (previous?.revision ?? 0) + 1, version, scope, name, content,
-      Buffer.byteLength(content), hash, author.id, req.user.id);
+      Buffer.byteLength(content), hash, author.id, req.user.id, connectionId);
   wakeQueue('index');
 }
 
@@ -60,6 +61,7 @@ function insertRevision(req, resource, author, version, docId, previous, { name,
 // revisions first so a batch may swap document names without a false conflict.
 export function syncDocuments(req, resource, connection, records) {
   const { tenant_id: tenant } = req.user;
+  checkImportBindings(db, { tenant, resource: resource.id });
   const old = new Map(db.prepare(`SELECT i.source_hash, i.document_id, d.name, d.digest, d.revision, d.scope
     FROM imported_documents i JOIN document_versions d ON d.document_id = i.document_id
     WHERE i.tenant_id = ? AND i.resource_id = ? AND i.connection_id = ?
@@ -102,7 +104,7 @@ export function syncDocuments(req, resource, connection, records) {
       db.prepare(`INSERT INTO imported_documents (document_id, tenant_id, resource_id, connection_id, source_hash)
         VALUES (?, ?, ?, ?, ?)`).run(docId, tenant, resource.id, connection.id, key);
     }
-    insertRevision(req, resource, req.user, version, docId, prior, next.get(key));
+    insertRevision(req, resource, req.user, version, docId, prior, next.get(key), connection.id);
   }
   return { version, changed: changed.size };
 }

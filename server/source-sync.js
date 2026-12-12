@@ -5,6 +5,7 @@ import { fetchSnapshot } from './source-client.js';
 import { resolveSource } from './source-catalog.js';
 import { intervalGap } from '../shared/source-status.ts';
 import { isSqliteBusy } from './job-queue.js';
+import { checkImportBindings } from './import-history.js';
 
 const minute = 60_000;
 const capacity = 4;
@@ -51,6 +52,7 @@ function atCapacity() {
 // on the same KB would race to publish a revision, so serialize them too.
 export function claimSource(actor, state) {
   const { resource, connection, event } = state;
+  checkImportBindings(db, { tenant: actor.user.tenant_id, resource: resource.id });
   const source = configuredSource(state);
   if (db.prepare('SELECT 1 FROM data_connections WHERE resource_id = ? AND syncing_until > ?')
     .get(resource.id, Date.now())) fail(409, '此知识库正在同步，请稍后重试');
