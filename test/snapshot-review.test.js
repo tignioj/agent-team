@@ -11,6 +11,61 @@ const exec = promisify(execFile);
 const cli = (...args) => exec(process.execPath, ['scripts/database.js', ...args], { env: { DB_PATH: '/dev/null/unused' } });
 const review = (...paths) => cli('review', ...paths).then(({ stdout }) => JSON.parse(stdout));
 
+test('恢复清单列出旧快照中会重新出现的对话和记忆，按原版本去重关联对话', async t => {
+  const files = await instance(t);
+  const { owner, editor, request, db, root, path, local, run } = await workspace(t, 'review-memories');
+  const memories = root + '/agent-memories';
+  const note = { title: '保密姓名', content: '保修个人电话', scope: 'personal' };
+  const mine = await request(editor, 'POST', memories, note);
+  const team = await request(owner, 'POST', memories, { ...note, scope: 'space' });
+  const unrelated = await request(editor, 'POST', memories, note);
+  const create = () => request(editor, 'POST', path + '/conversations', { ...local, version: 1, title: '内部记录' });
+  const ask = (conversation, ...refs) => run(editor, { conversation, memory_refs: refs });
+  const a = await ask(await create(), mine, team);
+  const b = await ask(a.conversation, mine);
+  const c = await ask(await create(), team);
+  const prior = files.path + '.b', recent = files.path + '.c', output = files.path + '.jsonl';
+  await backup(db, prior);
+  await request(editor, 'DELETE', '/me/agent-memories/' + mine.id, mine);
+  await request(owner, 'PUT', memories + '/' + team.id, { ...note, version: team.version, content: '新的安排' });
+  await request(owner, 'PUT', memories + '/' + team.id, { ...note, version: team.version + 1, content: '又一次更改' });
+  await request(editor, 'DELETE', '/conversations/' + c.conversation.id, c.conversation);
+  await request(editor, 'POST', memories, note);
+  await create();
+  await backup(db, recent);
+  const result = await review(prior, recent, output);
+  assert.equal(result.counts.restored_records, 3);
+  const raw = await readFile(output, 'utf8');
+  assert.doesNotMatch(raw, /保密姓名|保修|电话|内部记录|新的安排|又一次更改|个人记忆/);
+  const details = raw.trim().split('\n').map(line => JSON.parse(line));
+  const records = details.filter(line => line.kind === 'restored_records');
+  assert.equal(records.length, 3);
+  assert.ok(records.every(row => !Object.hasOwn(row, 'actor_id') && !Object.hasOwn(row, 'user_id')));
+  for (const row of records) {
+    const events = details.filter(item => item.kind === 'content' && item.target_id === row.target_id);
+    assert.equal(row.event_id, events.at(-1).event_id);
+  }
+  assert.deepEqual(records.map(r => [r.record_type,r.target_id,r.backup_version,r.latest_version,r.backup_conversations,r.change]), [
+    ['conversation',c.conversation.id,2,null,1,'missing'],
+    ['personal_memory',mine.id,1,null,1,'missing'],
+    ['space_memory',team.id,1,3,2,'revised'],
+  ]);
+  assert.ok(!records.some(r => r.target_id === b.conversation.id || r.target_id === unrelated.id));
+  const withoutEvent = files.path + '.d';
+  await backup(db, withoutEvent);
+  const copy = new DatabaseSync(withoutEvent);
+  try { copy.prepare('DELETE FROM agent_memories WHERE id=?').run(unrelated.id); }
+  finally { copy.close(); }
+  await review(recent, withoutEvent, output + '.missing');
+  const missing = JSON.parse(await readFile(output + '.missing', 'utf8'));
+  assert.deepEqual([missing.target_id, missing.event_id, missing.backup_conversations], [unrelated.id, null, 0]);
+  const inconsistent = new DatabaseSync(recent);
+  try { inconsistent.prepare("UPDATE agent_memories SET content='替换内容' WHERE id=?").run(unrelated.id); }
+  finally { inconsistent.close(); }
+  await assert.rejects(review(prior, recent, output + '.bad'), /内容历史不一致/);
+  await assert.rejects(stat(output + '.bad'), { code: 'ENOENT' });
+});
+
 test('按完整审计前缀核对停用、授权和内容，不复制明文、不覆盖明细、不改两个快照', async t => {
   const { path } = await instance(t);
   const { db, request, owner, editor, viewer, local, kb, root, create } = await workspace(t, 'review');
@@ -29,7 +84,7 @@ test('按完整审计前缀核对停用、授权和内容，不复制明文、�
   const summary = await review(before, latest);
   assert.equal(summary.details, false);
   assert.equal(summary.additional_events, 6);
-  assert.deepEqual(summary.counts, { identities: 1, access: 1, content: 1, execution: 1, external_writes: 0 });
+  assert.deepEqual(summary.counts, { identities: 1, access: 1, content: 1, execution: 1, external_writes: 0, restored_records: 0 });
   assert.deepEqual(await review(before, latest, path), { ...summary, details: true });
   const data = await readFile(path, 'utf8');
   assert.equal((await stat(path)).mode & 0o777, 0o600);

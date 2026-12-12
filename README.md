@@ -48,7 +48,7 @@ npm start
 
 默认监听 `127.0.0.1:3100`，可通过 `HOST` 和 `PORT` 配置。数据库默认路径为 `data/team.sqlite`，可通过 `DB_PATH` 指定。使用 HTTPS 时设置 `SECURE_COOKIE=1`。
 
-升级已有实例前先按[运维手册](docs/operations.md)用 `npm run db:backup -- backups/pre-upgrade.sqlite` 生成一致快照，在隔离路径演练恢复。回退前可用 [db:review 核对两个时间点](docs/operations.md#核对恢复点后的变更)之间的授权和外部写入。首次启动会在事务中升级数据库。旧文本 Agent 的正文保留为简介，绑定知识库并保存新版本后可运行。原共享授权不会自动获得运行权限。
+升级已有实例前先按[运维手册](docs/operations.md)用 `npm run db:backup -- backups/pre-upgrade.sqlite` 生成一致快照，在隔离路径演练恢复。回退前可用 [db:review 核对两个时间点](docs/operations.md#核对恢复点后的变更)之间的授权、个人数据变更和外部写入。首次启动会在事务中升级数据库。旧文本 Agent 的正文保留为简介，绑定知识库并保存新版本后可运行。原共享授权不会自动获得运行权限。
 
 ## 接入 API 或 MCP Server
 

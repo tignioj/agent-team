@@ -58,6 +58,34 @@ async function sharing({ owner, invite, local, here }, kb) {
   return { partner, check, revoke, grant };
 }
 
+// Repeat only the two intentional deletions in the isolated drill. Never
+// turn a review file into commands against a real database.
+async function personalData({ root, local, here }, editor, path) {
+  const memory = await editor.post(root + '/agent-memories', {
+    scope: 'personal', title: '演练记忆', content: '保修期需要回访',
+  });
+  const create = async (title, refs) => {
+    const conversation = await editor.post(path + '/conversations', { ...local, version: 1, title });
+    const result = await editor.post(path + '/runs', { ...local, version: 1, q: '保修期', conversation, memory_refs: refs });
+    return result.conversation;
+  };
+  const kept = await create('保留对话', [memory]);
+  const removed = await create('演练删除', []);
+  const url = row => path + '/conversations/' + row.id + here;
+  async function erase() {
+    const before = await editor.get(url(kept));
+    assert.ok(!before.blocked && before.turns.some(turn => turn.answer.includes('回访')));
+    assert.equal((await editor.get(url(removed))).version, removed.version);
+    await editor.api('DELETE', '/me/agent-memories/' + memory.id, { version: memory.version });
+    await editor.api('DELETE', '/conversations/' + removed.id, { version: removed.version });
+    const after = await editor.get(url(kept));
+    assert.ok(after.blocked && after.turns.every(turn => turn.restricted));
+    assert.doesNotMatch(JSON.stringify(after), /回访/);
+    await editor.get(url(removed), 404);
+  }
+  return { memory, removed, erase };
+}
+
 async function prepare(state) {
   const { owner, invite, local, root, here, resource, connect, idle, start, restart, tenant, origin } = state;
   const editor = await invite(1);
@@ -83,6 +111,7 @@ async function prepare(state) {
   const agent = await resource('agent', '本地核实', { agent: { sources, tools: [{ id, definition }], outputs: ['file'] } });
   const model = await resource('agent', '模拟模型', { agent: { sources, engine: 'model' } });
   const path = '/resources/' + agent.id;
+  const personal = await personalData(state, editor, path);
   const answer = await owner.post(path + '/runs', { ...local, version: 1, q: '保修期', output: 'file', name: '核实报告' });
   const report = '/resources/' + answer.artifact.id;
   const job = await owner.post(report + '/exports', { ...local, version: 1 });
@@ -105,7 +134,7 @@ async function prepare(state) {
   const imported = '/resources/' + source.kb.id + '/documents/search' + here + '&q=上游专属条款';
   assert.equal((await owner.get(imported)).results.length, 1);
   return { editor, source, sync, doc, sharingPlan, library, job, report, room, taskPath, tools,
-    decision, write, pending, denied, imported, submit };
+    decision, write, pending, denied, imported, submit, personal };
 }
 
 async function verifyBusiness(state, plan, marker, lateWrite) {
@@ -120,6 +149,7 @@ async function verifyBusiness(state, plan, marker, lateWrite) {
   // inside the isolated drill before considering the instance usable.
   await sharingPlan.check();
   await sharingPlan.revoke();
+  await plan.personal.erase();
   assert.equal((await owner.get('/resources' + here)).some(row => row.id === marker.id), false);
   assert.equal((await editor.get(library + '/documents/search' + here + '&q=保修期')).results[0].id, doc.id);
   const artifact = await editor.get(report + here);
@@ -185,6 +215,7 @@ async function run(state) {
   assert.equal((await stat(backup)).mode & 0o777, 0o600);
   const marker = await resource('file', '备份后新建的标记');
   await plan.sharingPlan.revoke();
+  await plan.personal.erase();
   const lateWrite = await plan.submit();
   const approval = await owner.post(plan.tools + '/calls/' + lateWrite.id, { action: 'approve', confirm: true });
   assert.equal(approval.status, 'completed');
@@ -203,6 +234,13 @@ async function run(state) {
   const rows = (await readFile(details, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.ok(rows.some(row => row.action === 'grant.revoke' && row.target_id === plan.sharingPlan.grant.id));
   assert.ok(rows.some(row => row.action === 'resource.create' && row.resource_id === marker.id));
+  const personal = rows.filter(row => row.kind === 'restored_records');
+  assert.deepEqual(personal.map(row => [row.record_type, row.target_id, row.change, row.backup_conversations]), [
+    ['conversation', plan.personal.removed.id, 'missing', 1],
+    ['personal_memory', plan.personal.memory.id, 'missing', 1],
+  ]);
+  assert.ok(personal.every(row => row.event_id > 0));
+  assert.doesNotMatch(JSON.stringify(rows), /保留对话|演练记忆|回访|演练删除/);
   const writes = rows.filter(row => row.kind === 'external_writes');
   assert.deepEqual(writes.map(row => row.call_id), calls.writes);
   assert.deepEqual(writes.map(row => row.backup_status), ['running', null]);
@@ -215,7 +253,8 @@ async function run(state) {
   assert.deepEqual(calls, { model: 1, writes: [plan.write.id, lateWrite.id], catalog: 2 });
   return { node: process.version, snapshot_bytes: snapshot.length, backup_ms, verify_ms, after_backup_ms, backup_start_to_crash_ms,
     restore_ms, verify_restored_ms, service_ready_ms, review_ms, business_checked_ms, source_revalidated_ms: ms(crash),
-    missing_markers: 1, revocations_reapplied: 1, interrupted_steps: 1, reconciled_writes: writes.length,
+    missing_markers: 1, revocations_reapplied: 1, personal_deletions_reapplied: personal.length,
+    interrupted_steps: 1, reconciled_writes: writes.length,
     replayed_requests: calls.model + calls.writes.length - 3 };
 }
 
@@ -223,5 +262,5 @@ const outcome = await drill(run, upstream);
 if (values.json) console.log(JSON.stringify(outcome));
 else {
   console.log('临时双团队恢复演练已通过，时间单位为毫秒。', outcome);
-  console.log('旧会话已失效，已补做备份后的撤权。中断的群步骤保留进度，已核对模拟写入，已用新凭据重验同步。');
+  console.log('旧登录已失效，已补做备份后的撤权和个人数据删除。中断的群步骤保留进度，已核对模拟写入，已用新凭据重验同步。');
 }
