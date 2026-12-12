@@ -24,6 +24,7 @@ function upstream(req, res) {
   if (req.url === '/write') {
     calls.writes.push(req.headers['idempotency-key']);
     arrivals.write.resolve();
+    if (calls.writes.length > 1) res.writeHead(204).end();
   } else if (req.url === '/model') {
     calls.model++;
     arrivals.model.resolve();
@@ -54,7 +55,7 @@ async function sharing({ owner, invite, local, here }, kb) {
     await partner.get(kb + '/documents/search' + shared + '&q=保修期', 403);
   };
   await check();
-  return { partner, check, revoke };
+  return { partner, check, revoke, grant };
 }
 
 async function prepare(state) {
@@ -104,10 +105,10 @@ async function prepare(state) {
   const imported = '/resources/' + source.kb.id + '/documents/search' + here + '&q=上游专属条款';
   assert.equal((await owner.get(imported)).results.length, 1);
   return { editor, source, sync, doc, sharingPlan, library, job, report, room, taskPath, tools,
-    decision, write, pending, denied, imported };
+    decision, write, pending, denied, imported, submit };
 }
 
-async function verifyBusiness(state, plan, marker) {
+async function verifyBusiness(state, plan, marker, lateWrite) {
   const { owner, root, here, local, health } = state;
   const { editor, doc, library, report, taskPath, room, tools, decision, write, pending, denied, job, sharingPlan } = plan;
   for (const user of [owner, editor, sharingPlan.partner]) {
@@ -142,7 +143,8 @@ async function verifyBusiness(state, plan, marker) {
     ['uncertain','cancelled','rejected']);
   assert.ok(records.every(entry => !entry.arguments));
   await owner.post(decision, { action: 'approve', confirm: true }, 409);
-  assert.deepEqual(calls.writes, [write.id]);
+  assert.deepEqual(calls.writes, [write.id, lateWrite.id]);
+  assert.equal(records.some(row => row.id === lateWrite.id), false);
   await owner.post(decision + '/reconcile', { outcome: 'applied', confirm: true });
   assert.equal((await health()).tools.uncertain, 0);
   const audit = (await owner.get('/audit')).events;
@@ -183,6 +185,9 @@ async function run(state) {
   assert.equal((await stat(backup)).mode & 0o777, 0o600);
   const marker = await resource('file', '备份后新建的标记');
   await plan.sharingPlan.revoke();
+  const lateWrite = await plan.submit();
+  const approval = await owner.post(plan.tools + '/calls/' + lateWrite.id, { action: 'approve', confirm: true });
+  assert.equal(approval.status, 'completed');
   const crash = performance.now();
   const after_backup_ms = ms(published), backup_start_to_crash_ms = ms(checkpoint);
   assert.deepEqual(await start.stop('SIGKILL'), [null, 'SIGKILL']);
@@ -193,17 +198,25 @@ async function run(state) {
   await restart(restored);
   assert.equal((await fetch(base() + '/healthz', { signal: AbortSignal.timeout(5000) })).status, 200);
   const service_ready_ms = ms(crash);
-  await verifyBusiness(state, plan, marker);
+  const details = backup + '.jsonl';
+  const review_ms = await command('review', backup, start.path, details);
+  const rows = (await readFile(details, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(rows.some(row => row.action === 'grant.revoke' && row.target_id === plan.sharingPlan.grant.id));
+  assert.ok(rows.some(row => row.action === 'resource.create' && row.resource_id === marker.id));
+  const writes = rows.filter(row => row.kind === 'external_writes');
+  assert.deepEqual(writes.map(row => row.call_id), calls.writes);
+  assert.deepEqual(writes.map(row => row.backup_status), ['running', null]);
+  await verifyBusiness(state, plan, marker, lateWrite);
   const business_checked_ms = ms(crash);
   credential = randomUUID();
   await owner.api('PUT', root + '/sources/' + plan.source.source, { version: 1, token: credential });
   assert.equal((await plan.sync(2)).changed, 0);
   assert.equal((await owner.get(plan.imported)).results.length, 1);
-  assert.deepEqual(calls, { model: 1, writes: [plan.write.id], catalog: 2 });
+  assert.deepEqual(calls, { model: 1, writes: [plan.write.id, lateWrite.id], catalog: 2 });
   return { node: process.version, snapshot_bytes: snapshot.length, backup_ms, verify_ms, after_backup_ms, backup_start_to_crash_ms,
-    restore_ms, verify_restored_ms, service_ready_ms, business_checked_ms, source_revalidated_ms: ms(crash),
-    missing_markers: 1, revocations_reapplied: 1, interrupted_steps: 1, reconciled_writes: 1,
-    replayed_requests: calls.model + calls.writes.length - 2 };
+    restore_ms, verify_restored_ms, service_ready_ms, review_ms, business_checked_ms, source_revalidated_ms: ms(crash),
+    missing_markers: 1, revocations_reapplied: 1, interrupted_steps: 1, reconciled_writes: writes.length,
+    replayed_requests: calls.model + calls.writes.length - 3 };
 }
 
 const outcome = await drill(run, upstream);

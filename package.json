@@ -20,6 +20,7 @@
     "tools:check": "node scripts/check-tools.js",
     "db:backup": "node scripts/database.js backup",
     "db:verify": "node scripts/database.js verify",
+    "db:review": "node scripts/database.js review",
     "db:restore": "node scripts/database.js restore",
     "typecheck": "tsc --noEmit"
   },

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { interruptRuns } from '../server/recovery.js';
 import { snapshotFormat } from './snapshot-format.js';
 import { verifyContents } from './snapshot-content.js';
+import { reviewSnapshots } from './snapshot-review.js';
 
 process.umask(0o077);
 
@@ -86,13 +87,22 @@ async function upgrade(file, restore) {
   } finally { db.close(); }
 }
 
+async function publish(temp, target) {
+  const file = await open(temp, 'r');
+  try { await file.sync(); } finally { await file.close(); }
+  await ensureNew(target);
+  // Same directory filesystem. link() publishes atomically and cannot
+  // overwrite a concurrent operator's file, unlike an ordinary rename.
+  await link(temp, target);
+}
+
 async function main([operation, ...args]) {
-  if (!Object.hasOwn({ backup: 1, restore: 1, verify: 1 }, operation) ||
-      args.length !== (operation === 'restore' ? 2 : 1) || args.some(x => !x.trim() || x === ':memory:')) {
-    throw new Error('用法  db:backup -- 新备份文件  |  db:verify -- 备份文件  |  db:restore -- 备份文件 新数据库');
+  const counts = new Map([['backup',[1]], ['verify',[1]], ['restore',[2]], ['review',[2,3]]]);
+  if (!counts.get(operation)?.includes(args.length) || args.some(x => !x.trim() || x === ':memory:')) {
+    throw new Error('用法  db:backup -- 新备份文件  |  db:verify -- 备份文件  |  db:restore -- 备份文件 新数据库  |  db:review -- 较早备份 较新备份 [新明细文件]');
   }
   const source = operation === 'backup' ? (process.env.DB_PATH || 'data/team.sqlite') : args[0];
-  const target = operation === 'verify' ? null : resolve(args.at(-1));
+  const target = operation === 'verify' || (operation === 'review' && args.length === 2) ? null : resolve(args.at(-1));
   const parent = target ? dirname(target) : tmpdir();
   if (target) {
     await ensureNew(target);
@@ -103,6 +113,16 @@ async function main([operation, ...args]) {
   try {
     await snapshot(source, temp);
     const format = verify(temp);
+    if (operation === 'review') {
+      const newer = join(dir, 'newer.sqlite');
+      await snapshot(args[1], newer);
+      verify(newer);
+      const report = target && join(dir, 'review.jsonl');
+      const summary = reviewSnapshots(temp, newer, report);
+      if (report) await publish(report, target);
+      console.log(JSON.stringify(summary));
+      return;
+    }
     if (operation === 'restore' || format.legacy) {
       // Exercise migrations without changing the schema of a rollback copy.
       const trial = operation === 'backup' ? join(dir, 'trial.sqlite') : temp;
@@ -111,14 +131,7 @@ async function main([operation, ...args]) {
       if (verify(trial).legacy) throw new Error('数据库结构升级未完成');
       if (format.legacy) console.log('旧版数据库已在临时副本完成迁移校验');
     }
-    if (target) {
-      const file = await open(temp, 'r');
-      try { await file.sync(); } finally { await file.close(); }
-      await ensureNew(target);
-      // Same directory filesystem. link() publishes atomically and cannot
-      // overwrite a concurrent operator's file, unlike an ordinary rename.
-      await link(temp, target);
-    }
+    if (target) await publish(temp, target);
     console.log({ backup: '备份成功', verify: '校验通过', restore: '已恢复至新文件，启用前请复核账号、授权与外部配置' }[operation]);
     const checks = format.indexed || operation === 'restore'
       ? 'SQLite、外键、版本正文、索引分段与全文索引' : 'SQLite、外键与版本正文（原版无全文索引）';
