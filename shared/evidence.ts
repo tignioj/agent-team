@@ -91,22 +91,25 @@ interface TermSelection {
   matched: boolean;
   references: number[];
   skipped?: boolean;
+  alias?: boolean;
 }
 
 export function describeRetrieval(selection: TermSelection[], cited: Set<number>) {
-  return selection.map(({ matched, references, skipped }) => {
+  return selection.map(({ matched, references, skipped, alias }) => {
     const used = references.filter(n => cited.has(n));
     const status = skipped ? 'skipped' : !matched ? 'missing' : !references.length ? 'omitted' :
       used.length ? 'cited' : 'unused';
-    return { status, references, used };
+    return { status, references, used, ...(alias && { alias: true }) };
   });
 }
 
 // Aggregate only. A plan may contain terms derived from private context.
 // Preserve a scope limitation in a saved answer without copying any terms.
 export function retrievalNotice(rows: ReturnType<typeof describeRetrieval>) {
-  if (rows.length < 2 || rows.every(row => row.status === 'skipped')) return '';
+  const alternate = rows.filter(row => row.alias).length;
+  if ((!alternate && rows.length < 2) || rows.every(row => row.status === 'skipped')) return '';
   const parts = [];
+  if (alternate) parts.push(alternate + ' 个原词未命中，已用预设说法补查');
   for (const [status, label] of [['missing', '没有命中'], ['omitted', '有命中但未入选'], ['unused', '入选片段未被引用']]) {
     const count = rows.filter(row => row.status === status).length;
     if (count) parts.push(count + ' 个词' + label);

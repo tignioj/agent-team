@@ -83,16 +83,21 @@ export function covers(a: Candidate, b: Candidate) {
 // Input is grouped by term, then by authorized library, then by its local rank.
 // Give each term one turn per round. Compare ranks, not raw scores from
 // different corpora. Full-text reads happen only after the bounded selection.
-export function selectEvidence<T extends Candidate>(groups: T[][][], limit: number): T[] {
-  const queues = groups.map(lists => lists.flatMap(list => list.map((item, rank) => ({ item, rank }))))
-    .filter(queue => queue.length);
-  if (limit < queues.length) queues.sort((a, b) => a.length - b.length);
+export function selectEvidence<T extends Candidate>(groups: T[][][], limit: number, retries?: ReadonlySet<number>): T[] {
+  const queues = groups.map((lists, i) => ({
+    retry: retries?.has(i) ?? false,
+    items: lists.flatMap(list => list.map((item, rank) => ({ item, rank }))),
+  })).filter(queue => queue.items.length);
+  // Never displace the first result of an original term for a fallback.
+  const scarce = limit < queues.length;
+  if (scarce || retries?.size) queues.sort((a, b) =>
+    Number(a.retry) - Number(b.retry) || (scarce ? a.items.length - b.items.length : 0));
   const selected: T[] = [];
   const used = new Map<string, number>();
   const count = (item: T) => used.get(item.source.id) ?? 0;
   while (selected.length < limit) {
     const size = selected.length;
-    for (const queue of queues) {
+    for (const { items: queue } of queues) {
       let best;
       for (const candidate of queue) {
         if (best && (best.rank < candidate.rank ||

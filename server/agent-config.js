@@ -5,6 +5,7 @@ import { indexStatus } from './document-access.js';
 import { registerOffers } from './skill-offers.js';
 import { selectable, validateTools } from './tool-config.js';
 import { bindings, parameters, renderSkill } from '../shared/skills.ts';
+import { parseAliases } from '../shared/search-aliases.ts';
 
 const defaults = {
   version: 0, enabled: true, allow_model: false, allow_file: true, allow_app: true,
@@ -178,7 +179,10 @@ export function resolveSource(user, path, ref) {
 }
 
 function validateConfig(user, path, input, resourceId) {
-  checkKeys(input, ['engine', 'instructions', 'sources', 'skill', 'skills', 'tools', 'outputs', 'max_results', 'search_mode']);
+  checkKeys(input, ['engine', 'instructions', 'sources', 'skill', 'skills', 'tools', 'outputs', 'max_results', 'search_mode', 'aliases']);
+  let aliases;
+  try { aliases = input.aliases === undefined ? [] : parseAliases(input.aliases); }
+  catch (error) { fail(400, error.message); }
   if (input.search_mode !== undefined && !['exact', 'hybrid'].includes(input.search_mode)) fail(400, '检索方式无效');
   const { engine = 'local', instructions = '', outputs = [], sources } = input;
   if (!['local', 'model'].includes(engine)) fail(400, '执行引擎无效');
@@ -215,6 +219,7 @@ function validateConfig(user, path, input, resourceId) {
   if (new Set(skills.map(s => s.id)).size !== skills.length) fail(400, '同一技能只能绑定一次');
   const tools = validateTools(user, path, input.tools);
   return { engine, instructions, outputs: [...new Set(outputs)], sources: refs,
+    ...(aliases.length && { aliases }),
     ...(tools.length && { tools }),
     ...(input.skills ? { skills } : { skill: skills[0] ?? null }),
     ...(input.search_mode && { search_mode: input.search_mode }),
@@ -280,6 +285,7 @@ export function agentDetails(user, path, resource, version) {
       const scope = executionScope(user, path, resource, config);
       options.index = scope.index;
       options.search_mode = config.search_mode ?? 'exact';
+      if (config.sources.length && config.search_mode === 'hybrid' && config.aliases?.length) options.has_aliases = true;
       options.max_results = scope.limit;
       options.outputs = scope.outputs;
       if (scope.sandbox) options.sandbox = scope.sandbox;

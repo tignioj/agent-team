@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import suite from './fixtures/business.json' with { type: 'json' };
@@ -107,4 +107,42 @@ test('离线命令默认开发集，不写部署库，摘要不带原文，复�
   assert.equal(retry.status, 1);
   assert.match(retry.stderr, /已存在/);
   assert.equal(readFileSync(review, 'utf8'), original);
+});
+
+test('用语对照逐题报告新增覆盖和依据不足的误命中，复核表绑定词表', t => {
+  const temp = mkdtempSync(join(tmpdir(), 'team-aliases-'));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const review = join(temp, 'review.json');
+  const pairs = 'test/fixtures/business-aliases.json';
+  const changed = join(temp, 'changed.json');
+  const cmd = (file, ...args) => spawnSync(process.execPath,
+    ['scripts/evaluate-business.js', '--json', '--split', 'all', '--aliases', file, ...args], { encoding: 'utf8' });
+  const trial = cmd(pairs, '--review-out', review);
+  assert.equal(trial.status, 0, trial.stderr);
+  const { comparison, overall, calls } = JSON.parse(trial.stdout);
+  assert.equal(calls, 0);
+  assert.deepEqual([comparison.baseline.complete, overall.complete, overall.covered], [30,32,37]);
+  assert.deepEqual(comparison.gainedCoverage, ['P20','S03']);
+  assert.deepEqual(comparison.gainedRecall, ['P20','S03']);
+  assert.deepEqual(comparison.retried, ['P20','S03']);
+  assert.deepEqual(comparison.lostCoverage, []);
+  assert.deepEqual(comparison.lostRecall, []);
+  assert.deepEqual(comparison.newNeedsReview, []);
+  assert.doesNotMatch(trial.stdout, /需要哪些材料|换货|需提供|报修|订单|aliasesHash/);
+  const entries = JSON.parse(readFileSync(review, 'utf8')).entries;
+  assert.ok(entries.every(e => /^[a-f0-9]{64}$/.test(e.sample.aliasesHash)));
+  assert.equal(entries.filter(e => e.sample.retried).length, 2);
+  assert.equal(cmd(pairs, '--review-in', review).status, 0);
+  const rules = JSON.parse(readFileSync(pairs, 'utf8'));
+  writeFileSync(changed, JSON.stringify([...rules, { from: '术语甲', to: '术语乙' }]));
+  assert.match(cmd(changed, '--review-in', review).stderr, /重新生成/);
+  writeFileSync(changed, JSON.stringify([{ from: '培训课程安排', to: '家用主机' }]));
+  const adverse = cmd(changed);
+  assert.equal(adverse.status, 0, adverse.stderr);
+  assert.deepEqual(JSON.parse(adverse.stdout).comparison.newNeedsReview, ['P15']);
+  assert.match(cmd(pairs, '--mode', 'exact').stderr, /仅支持组合检索/);
+  writeFileSync(changed, '[]');
+  assert.match(cmd(changed).stderr, /至少一组/);
+  writeFileSync(changed, ' '.repeat(65537));
+  assert.match(cmd(changed).stderr, /64 KiB/);
 });

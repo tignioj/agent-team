@@ -19,6 +19,15 @@
 .agent-bounds, .agent-abilities, .agent-output, .source-option, .skill-row .row, .agent-result .row, .run-history .row { flex-wrap: wrap; }
 .agent-bounds .stack { gap: 10px; font-size: 13px; }
 .agent-bounds input[type=number] { width: 112px; }
+.search-aliases { min-width: 0; }
+.search-aliases summary { color: var(--accent); font-size: 14px; font-weight: 550; cursor: pointer; }
+.search-aliases .source-picker { margin-top: 10px; }
+.alias-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto; gap: 8px; align-items: end; }
+.alias-row .field, .alias-preview .field { min-width: 0; }
+.alias-row input, .alias-preview input { width: 100%; min-width: 0; }
+.alias-row button { margin-bottom: 3px; }
+.alias-preview { border-top: 1px solid var(--line); padding-top: 10px; overflow-wrap: anywhere; }
+.alias-preview p { margin-top: 6px; }
 .agent-board { padding: 20px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .agent-abilities .badge { gap: 5px; padding: 5px 9px; }
 .agent-run { background: #f6faf8; border: 1px solid #deebe5; padding: 18px; border-radius: 10px; }

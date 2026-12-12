@@ -89,7 +89,7 @@ export function applyReviews(rows, sheet) {
   const changes = [];
   for (const entry of sheet.entries) {
     const row = remaining.get(entry?.sample?.id);
-    check(row && isDeepStrictEqual(row.sample, entry.sample), '题目、版本、答案或引用发生变化，请重新生成复核表');
+    check(row && isDeepStrictEqual(row.sample, entry.sample), '题目、版本、检索配置、答案或引用发生变化，请重新生成复核表');
     const { sample, review } = entry;
     remaining.delete(sample.id);
     if (review === null) continue;

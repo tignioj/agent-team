@@ -3,6 +3,7 @@ import { BookOpen, Bot, Box, ChevronRight, History, Play, Plus, ShieldCheck } fr
 import { api, Confirm, formatTime } from './ui.jsx';
 import { usePreview } from './usePreview.js';
 import FirstAnswer from './FirstAnswer.jsx';
+import SearchAliases, { aliasError } from './SearchAliases.jsx';
 import RetrievalDetails from './RetrievalDetails.jsx';
 import { Citations, CitedReport } from './Citations.jsx';
 import { SkillBindings } from './SkillBindings.jsx';
@@ -43,9 +44,11 @@ export function AgentFields({ context, resource, initialSource, onReady, createL
     change({ sources });
   }
   const canScript = !!options?.sandbox && resource?.limits?.allow_script !== false;
-  const ready = !!options && (canScript || config.sources.length > 0) && config.sources.every(ref =>
+  const bindingsReady = !!options && (canScript || config.sources.length > 0) && config.sources.every(ref =>
     options.sources.some(s => keyFor(s) === keyFor(ref) && (ref.shared_id ? s.version === ref.version : s.version >= ref.version)
       && (ref.mode !== 'read' || s.can_read)));
+  const aliasIssue = aliasError(config.aliases);
+  const ready = bindingsReady && !aliasIssue;
   useLayoutEffect(() => { onReady(ready); }, [ready, onReady]);
   if (error) return <p className="error">{error}</p>;
   if (!options) return <p className="muted">正在加载可用能力…</p>;
@@ -81,7 +84,7 @@ export function AgentFields({ context, resource, initialSource, onReady, createL
       <div className="row between"><strong>知识库与操作</strong><small className="muted">已选 {config.sources.length} / 5</small></div>
       <p className="muted small-text">绑定指定版本。共享运行时，调用者还需获得同一共享空间内相应版本的授权。</p>
       {!config.sources.length && !canScript && <p className="muted">请选择至少一个可检索的知识库。</p>}
-      {!ready && !!config.sources.length && <p className="red-text" role="status">
+      {!bindingsReady && !!config.sources.length && <p className="red-text" role="status">
         请更新已变更的共享版本、调整原文权限或取消不可用的绑定。</p>}
       {missing.map((ref, i) => <div className="row between" key={ref.id}>
         <span className="red-text">原知识库 {i + 1} 不可用</span>
@@ -116,6 +119,8 @@ export function AgentFields({ context, resource, initialSource, onReady, createL
       <label className="field">最多引用数<input type="number" min="1" max="12" required value={config.max_results || ''}
         onChange={e => change({ max_results: Number(e.target.value) })} /></label></>}
     </div>
+    <SearchAliases aliases={config.aliases} change={change} error={aliasIssue}
+      enabled={!scriptsOnly && config.search_mode === 'hybrid'} />
     <p className="muted small-text">产物受空间策略和 Agent 上限约束。{canScript && '独立文件分析需预览后手动保存。'}生成应用后仍需空间所有者手动部署。</p>
   </>;
 }
@@ -209,6 +214,7 @@ export default function AgentConsole({ resource, context, space, history, openAr
         : <span className="badge"><BookOpen size={14} />{agent.sources_count} 个知识库</span>}
       {agent.skills?.map((s, i) => <span className="badge" key={i}>{s.name} · v{s.revision}</span>)}
       {!!agent.sources_count && <span className="badge"><ShieldCheck size={14} />{agent.search_mode === 'hybrid' ? '组合检索' : '精确匹配'} · 最多 {agent.max_results} 条引用</span>}
+      {!!agent.sources_count && agent.has_aliases && <span className="badge">未命中时按预设说法补查</span>}
       {agent.outputs.map(kind => <span className="badge" key={kind}>{outputLabels[kind]}</span>)}
     </div>}
     {!ready ? <p className="muted">{history ? '历史版本仅供查看。' : !agent

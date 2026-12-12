@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { button, fixture } from './fixture.js';
+
+async function checkWidth(page, name) {
+  assert.ok(await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('dialog[open]')]
+    .every(el => el.scrollWidth <= el.clientWidth + 1)), '使用窄屏时不应出现横向滚动');
+  if (process.env.BROWSER_SCREENS) await page.screenshot({ animations: 'disabled', path: 'output/playwright/' + name + '.png' });
+}
+
+test('配置检索用语，预览只改写一次，补查可追溯并沿用原词，切换精确模式停用', { timeout: 30000 }, async t => {
+  const { owner: page } = await fixture(t);
+  const runs = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/runs')) runs.push(request.postDataJSON());
+  });
+  await page.goto('/');
+  await button(page, '查看 产品手册').click();
+  await button(page, '用 v2 创建问答 Agent').click();
+  const dialog = page.getByRole('dialog');
+  const aliases = dialog.locator('.search-aliases');
+  await aliases.locator('summary').click();
+  await button(aliases, '添加用语').click();
+  assert.ok(await button(dialog, '创建 Agent').isDisabled());
+  assert.ok(await aliases.getByLabel('常用说法 1').evaluate(el => el === document.activeElement));
+  await aliases.getByLabel('常用说法 1').fill('质保时长');
+  await aliases.getByLabel('资料用语 1').fill('保修期');
+  await button(aliases, '添加用语').click();
+  await aliases.getByLabel('常用说法 2').fill('质保时长');
+  await aliases.getByLabel('资料用语 2').fill('保修');
+  await aliases.getByText(/与前面的常用说法重复/).waitFor();
+  assert.ok(await button(dialog, '创建 Agent').isDisabled());
+  assert.equal(await dialog.getByText(/请更新已变更的共享版本/).count(), 0);
+  await button(aliases, '移除第 2 组用语').click();
+  await aliases.getByLabel('试填检索词').fill('ZX-17 的质保时长和质保时长');
+  await aliases.getByLabel('试填检索词').press('Enter');
+  await aliases.getByText('未命中时会补查「ZX-17 的保修期和质保时长」').waitFor();
+  await aliases.scrollIntoViewIfNeeded();
+  await checkWidth(page, 'aliases-editor');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await aliases.scrollIntoViewIfNeeded();
+  await checkWidth(page, 'aliases-editor-mobile');
+  await dialog.getByRole('checkbox', { name: '静态报告' }).check();
+  await button(dialog, '创建 Agent').click();
+  await page.getByText('未命中时按预设说法补查').waitFor();
+  assert.equal(runs.length, 0);
+  const form = page.locator('form.agent-run');
+  await form.getByLabel('检索关键词').fill('质保时长');
+  await form.getByLabel('输出方式').selectOption('file');
+  await form.getByPlaceholder('产物名称').fill('服务约定');
+  await button(form, '运行 Agent').click();
+  const detail = page.locator('.agent-result .query-details');
+  await detail.getByText('已用预设说法补查').waitFor();
+  await detail.getByText(/已引用 \[1\]/).waitFor();
+  await detail.scrollIntoViewIfNeeded();
+  await checkWidth(page, 'aliases-result-mobile');
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].q, '质保时长');
+  assert.equal(runs[0].aliases, undefined);
+  await button(page, '定位原文').click();
+  assert.match(await dialog.locator('mark').textContent(), /保修期/);
+  await page.keyboard.press('Escape');
+  await form.getByLabel('检索关键词').fill('其他说法');
+  await button(detail, '将“质保时长”填为关键词').click();
+  assert.equal(await form.getByLabel('检索关键词').inputValue(), '质保时长');
+  assert.equal(await form.getByLabel('输出方式').inputValue(), 'preview');
+  assert.equal(runs.length, 1);
+  await button(page, '编辑 Agent').click();
+  await aliases.locator('summary').click();
+  assert.equal(await aliases.getByLabel('资料用语 1').inputValue(), '保修期');
+  await dialog.getByLabel('检索方式').selectOption('exact');
+  await aliases.getByText(/配置随版本保留/).waitFor();
+  await button(dialog, '保存新版本').click();
+  await page.getByText(/精确匹配 · 最多/).waitFor();
+  await form.getByLabel('检索关键词').fill('质保时长');
+  await button(form, '运行 Agent').click();
+  await page.locator('.agent-result').getByText(/未找到可用资料/).waitFor();
+  assert.equal(await detail.count(), 0);
+  assert.equal(runs.length, 2);
+  await button(page, '返回资源库').click();
+  await button(page, '查看 服务约定').click();
+  await page.getByText(/已用预设说法补查/).waitFor();
+  await button(page, '定位原文').waitFor();
+});

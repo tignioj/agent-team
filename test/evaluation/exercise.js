@@ -1,5 +1,7 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { isolatedServer } from '../helpers.js';
 import { assess, revision, validateSuite } from './score.js';
+import { parseAliases } from '../../shared/search-aliases.ts';
 
 // helpers.js selects :memory: before the application opens SQLite. No model,
 // upstream server, scheduler or persistent tenant participates in these runs.
@@ -24,12 +26,16 @@ function checkedRef(ref, path, documents, item) {
   return { doc: doc.id, revision: ref.revision, offset, length, snippet, cited };
 }
 
-async function exercise({ db, account, call }, suite, { mode, group }) {
+async function exercise({ db, account, call }, suite, { mode, group, aliases }) {
   const selected = suite.cases.filter(item => group === 'all' || item.split === group);
   check(selected.length > 0, '当前分组没有题目');
-  const owner = account('product@example.test', '产品');
-  const support = account('support@example.test', '售后', owner.tenant_id);
-  const editor = account('editor@example.test', '售后成员', owner.tenant_id);
+  // Multiple passes in one process share an in-memory database. Keep each
+  // pass in a separate tenant with its own users, grants and usage counters.
+  const suffix = '+' + randomUUID() + '@example.test';
+  const owner = account('product' + suffix, '产品');
+  const support = account('support' + suffix, '售后', owner.tenant_id);
+  const editor = account('editor' + suffix, '售后成员', owner.tenant_id);
+  const aliasesHash = aliases.length && createHash('sha256').update(JSON.stringify(aliases)).digest('hex');
   const post = (actor, url, body, status) => call(actor.cookie, 'POST', url, body, status);
   async function team(actor, name) {
     const { id } = await post(actor, '/spaces', { name });
@@ -66,7 +72,8 @@ async function exercise({ db, account, call }, suite, { mode, group }) {
   while (processNextIndex()) {}
   async function bind(actor, space, kb, version, shared) {
     const agent = await post(actor, '/resources', { ...space, name: '引用核实', kind: 'agent', content: '', agent: {
-      engine: 'local', search_mode: mode, max_results: 5, sources: [{ id: kb, version, shared_id: shared }], outputs: ['file'],
+      engine: 'local', search_mode: mode, ...(aliases.length && { aliases }), max_results: 5,
+      sources: [{ id: kb, version, shared_id: shared }], outputs: ['file'],
     } });
     const run = (q, status, output = 'preview') => post(actor, '/resources/' + agent.id + '/runs',
       { ...space, version: 1, q, output, name: '核实结论' }, status);
@@ -85,6 +92,7 @@ async function exercise({ db, account, call }, suite, { mode, group }) {
     check(!response.warnings.length && response.references.length <= 5, item.id + ' 未得到完整的检索结果');
     const references = response.references.map(ref => checkedRef(ref, path, docs, item));
     const sample = { ...item, mode, version: path.version, access: path.shared ? 'shared-search' : 'local-owner',
+      ...(aliasesHash && { aliasesHash, retried: !!response.retrieval[0].alias }),
       answer: response.answer, references };
     rows.push({ sample, ms, metrics: assess(item, references) });
   }
@@ -118,10 +126,12 @@ async function exercise({ db, account, call }, suite, { mode, group }) {
   return { rows, version, published, mode, group, controls: { expired: true, wrongVersion: true, revoked: true }, calls };
 }
 
-export async function evaluate(input, { mode = 'hybrid', group = 'dev' } = {}) {
+export async function evaluate(input, { mode = 'hybrid', group = 'dev', aliases = [] } = {}) {
   const suite = validateSuite(input);
   check(['hybrid','exact'].includes(mode) && ['dev','holdout','all'].includes(group), '未知检索模式或分组');
+  aliases = parseAliases(aliases);
+  check(!aliases.length || mode === 'hybrid', '用语对照仅支持组合检索');
   const server = await isolatedServer();
-  try { return await exercise(server, suite, { mode, group }); }
+  try { return await exercise(server, suite, { mode, group, aliases }); }
   finally { await server.close(); }
 }
