@@ -123,3 +123,41 @@ test('数据源计划、有效期和凭据状态能独立变化，未变化的�
   db.prepare('UPDATE space_sources SET token=randomblob(32) WHERE id=?').run(source.id);
   await state('credentials');
 });
+
+test('MCP 个人令牌的版本独立于到期时间和知识库版本，旧页面不能撤销或替换新令牌', async t => {
+  const { base, owner, editor, request, here, local, kb, db } = await workspace(t, 'token-version');
+  const resources = '/resources/' + kb.id;
+  const service = await request(owner, 'POST', resources + '/mcp', { ...local, version: 2, name: '服务承诺' });
+  const path = resources + '/mcp/' + service.id + '/token';
+  const overview = resources + '/connectors' + here;
+  const change = (method, token_version, status = 200) => request(owner, method, path,
+    { ...local, version: 2, token_version, can_search: true }, status);
+  const before = await read(base, owner, overview);
+  assert.equal(before.data.endpoints[0].token_version, null);
+  const issued = await change('POST', null);
+  await change('POST', null, 409);
+  const active = await read(base, owner, overview, before.tag);
+  assert.equal(active.data.endpoints[0].token_version, issued.token_version);
+  assert.match(issued.token_version, /^[a-f0-9]{64}$/);
+  const hash = db.prepare('SELECT digest FROM mcp_tokens WHERE endpoint_id=?').get(service.id).digest;
+  assert.ok(!JSON.stringify(active.data).includes(hash));
+  assert.ok(!JSON.stringify(active.data).includes(issued.token));
+  assert.equal((await read(base, editor, overview)).data.endpoints[0].token_version, null);
+  const next = await change('POST', issued.token_version);
+  db.prepare('UPDATE mcp_tokens SET expires_at=? WHERE endpoint_id=?').run(issued.expires_at, service.id);
+  const rotated = await read(base, owner, overview, active.tag);
+  assert.equal(rotated.data.endpoints[0].expires_at, active.data.endpoints[0].expires_at);
+  assert.notEqual(next.token_version, issued.token_version);
+  assert.equal(rotated.data.endpoints[0].token_version, next.token_version);
+  for (const method of ['POST', 'DELETE']) await change(method, issued.token_version, 409);
+  await read(base, owner, overview, rotated.tag, 304);
+  const rpc = async () => fetch(base + '/mcp/' + service.id, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + next.token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  assert.equal((await rpc()).status, 200);
+  await change('DELETE', next.token_version);
+  assert.equal((await rpc()).status, 401);
+  await change('POST', next.token_version, 409);
+  assert.equal((await read(base, owner, overview, rotated.tag)).data.endpoints[0].token_version, null);
+});

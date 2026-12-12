@@ -159,3 +159,33 @@ test('个人令牌被其他标签页撤销时，页面复查会收起一次性�
   await button(owner, '生成令牌').waitFor();
   assert.equal(await owner.getByLabel('Authorization 请求头').count(), 0);
 });
+
+test('令牌确认后、提交到达前若在另一页换发，撤销和重置均保留最新令牌', { timeout: 35000 }, async t => {
+  const { owner, api, post, kb, local } = await fixture(t);
+  const path = '/resources/' + kb.id;
+  const service = await post(owner, path + '/mcp', { ...local, version: 2, name: '售后服务' });
+  const endpoint = path + '/mcp/' + service.id + '/token';
+  const issue = token_version => post(owner, endpoint, { ...local, version: 2, can_search: true, token_version });
+  let current = await issue(null), changed = 0;
+  await owner.goto('/');
+  await button(owner, '查看 产品手册').click();
+  await button(owner.locator('.kb-tabs'), '数据源与 MCP').click();
+  await owner.route('**/api' + endpoint, async route => {
+    assert.equal(route.request().postDataJSON().token_version, current.token_version);
+    current = await issue(current.token_version);
+    changed++;
+    await route.continue();
+  });
+  const modal = owner.getByRole('dialog');
+  for (const action of ['撤销令牌', '重置令牌']) {
+    await button(owner, action).click();
+    const conflict = owner.waitForResponse(r => r.url().endsWith(endpoint) && r.status() === 409);
+    await button(modal, action === '撤销令牌' ? action : '生成令牌').click();
+    await conflict;
+    await modal.waitFor({ state: 'detached' });
+    await button(owner, '重置令牌').waitFor();
+    const listing = await api(owner, 'GET', path + '/connectors?' + new URLSearchParams(local));
+    assert.equal(listing.endpoints[0].token_version, current.token_version);
+  }
+  assert.equal(changed, 2);
+});

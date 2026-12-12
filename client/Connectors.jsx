@@ -166,9 +166,10 @@ function stillCurrent(modal, data, resource) {
   if (modal.libraries?.some(kb => !current(kb))) return false;
   if (modal.server) {
     const server = data.endpoints.find(item => item.id === modal.server.id);
-    if (!server || (modal.issued && data !== modal.beforeIssue && server.expires_at !== modal.issued)) return false;
-    if (modal.type === 'token' || modal.type === 'address') return true;
-    if (modal.type === 'confirm' && modal.path.endsWith('/token')) return server.expires_at === modal.server.expires_at;
+    if (!server) return false;
+    if (modal.type === 'address' || modal.issuing) return true;
+    if (modal.issued) return data === modal.beforeIssue || server.token_version === modal.issued;
+    if (modal.type === 'token' || modal.revoke) return server.token_version === modal.server.token_version;
   }
   if (!data.connections) return false;
   if (modal.connection) {
@@ -193,7 +194,7 @@ export default function Connectors({ space, resource, context, reload, notify })
   useEffect(() => {
     if (!stale) return;
     setModal(null);
-    if (!error) notify('同步计划、服务或访问权限已变化，请重新核对', 'error');
+    if (!error) notify('同步计划、服务、令牌或访问权限已变化，请重新核对', 'error');
   }, [stale, notify, error]);
 
   if (!data) return <p className={'list-item ' + (error ? 'error' : 'muted')}>{error || '正在读取服务…'}
@@ -291,7 +292,7 @@ export default function Connectors({ space, resource, context, reload, notify })
               <button className="btn small" onClick={() => setModal({ type: 'token', kb, server })}>
                 <KeyRound />{server.expires_at ? '重置令牌' : '生成令牌'}</button>}
             {server.expires_at && <button className="text-btn" onClick={() => confirm(kb, '撤销令牌',
-              '/mcp/' + server.id + '/token', '已配置此令牌的客户端将立即失去访问权限。', { server })}>撤销令牌</button>}
+              '/mcp/' + server.id + '/token', '已配置此令牌的客户端将立即失去访问权限。', { server, revoke: true })}>撤销令牌</button>}
             {manage && <button className="text-btn red-text" onClick={() => confirm(kb, '停用服务',
               '/mcp/' + server.id, '「' + server.name + '」的服务地址及所有成员令牌会立即失效。', { server })}>停用</button>}
           </div>
@@ -331,14 +332,26 @@ export default function Connectors({ space, resource, context, reload, notify })
       <p className="muted">请手动复制地址。调用服务时还需要个人令牌。</p>
     </Modal>}
     {modal?.type === 'token' && <TokenDialog resource={modal.kb} close={close} server={modal.server} issue={async fields => {
-      const result = await mutate(modal.kb, '/mcp/' + modal.server.id + '/token', fields);
-      setModal(current => current === modal ? { ...current, issued: result.expires_at, beforeIssue: data } : current);
-      refresh({ force: true });
-      return result;
+      const pending = { ...modal, issuing: true };
+      setModal(pending);
+      try {
+        const result = await mutate(modal.kb, '/mcp/' + modal.server.id + '/token',
+          { ...fields, token_version: modal.server.token_version });
+        setModal(current => current === pending ? { ...modal, issued: result.token_version, beforeIssue: data } : current);
+        return result;
+      } catch (error) {
+        setModal(current => current === pending ? modal : current);
+        throw error;
+      } finally { refresh({ force: true }); }
     }} />}
     {modal?.type === 'confirm' && <Confirm title={modal.title} message={modal.message} onClose={close}
       confirmLabel={modal.title} onConfirm={async () => {
-        await mutate(modal.kb, modal.path, {}, 'DELETE');
+        try {
+          await mutate(modal.kb, modal.path, modal.revoke ? { token_version: modal.server.token_version } : {}, 'DELETE');
+        } catch (error) {
+          if (modal.revoke) refresh();
+          throw error;
+        }
         done('操作已完成');
         reload?.();
       }} />}

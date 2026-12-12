@@ -20,15 +20,20 @@ function access(req, manage = true) {
   return { resource, path, event: { ...path, resource_id: resource.id, version: resource.version } };
 }
 
+// Separate the comparison value from the stored authentication digest.
+// Two replacements can have the same millisecond expiration.
+const tokenVersion = hash => hash ? digest('mcp-token-version-v1/' + hash) : null;
+
 // Use the same authorized KB set for the space directory and the KB view.
 // On shared paths a token is specific to both the caller's space and grant.
 function endpointsFor(user, path, ids, manage, grantId = null) {
-  return db.prepare(`SELECT e.id, e.resource_id, e.name, e.shared_id, h.name AS shared_name, t.expires_at
+  return db.prepare(`SELECT e.id, e.resource_id, e.name, e.shared_id, h.name AS shared_name, t.expires_at, t.digest
     FROM mcp_endpoints e LEFT JOIN hubs h ON h.id = e.shared_id
     LEFT JOIN mcp_tokens t ON t.endpoint_id = e.id AND t.space_id = ? AND t.user_id = ? AND t.expires_at > ?
       AND t.grant_id IS ?
     WHERE e.tenant_id = ? AND e.resource_id IN (SELECT value FROM json_each(?)) AND (? OR e.shared_id IS ?)
-    ORDER BY e.name`).all(path.space_id, user.id, Date.now(), grantId, user.tenant_id, ids, Number(manage), path.shared_id);
+    ORDER BY e.name`).all(path.space_id, user.id, Date.now(), grantId, user.tenant_id, ids, Number(manage), path.shared_id)
+    .map(({ digest: hash, ...row }) => ({ ...row, token_version: tokenVersion(hash) }));
 }
 
 function management(user, path, libraries) {
@@ -153,8 +158,17 @@ function token(req) {
   const target = req.params.endpointId;
   if (!db.prepare(`SELECT 1 FROM mcp_endpoints WHERE id = ? AND tenant_id = ? AND resource_id = ? AND shared_id IS ?`)
     .get(target, req.user.tenant_id, resource.id, path.shared_id)) fail(403, '当前路径无此服务');
+  const now = Date.now();
+  // Older clients only sent the KB version. The web app always sends the
+  // observed token version, including null on first issue.
+  if (req.body.token_version !== undefined) {
+    const active = db.prepare(`SELECT digest FROM mcp_tokens
+      WHERE tenant_id=? AND endpoint_id=? AND user_id=? AND space_id=? AND grant_id IS ? AND expires_at>?`)
+      .get(req.user.tenant_id, target, req.user.id, path.space_id, resource.grant_id ?? null, now);
+    if (tokenVersion(active?.digest) !== req.body.token_version) fail(409, '个人令牌已变化，请核对后重试');
+  }
   db.prepare('DELETE FROM mcp_tokens WHERE (endpoint_id = ? AND user_id = ? AND space_id = ?) OR expires_at <= ?')
-    .run(target, req.user.id, path.space_id, Date.now());
+    .run(target, req.user.id, path.space_id, now);
   if (req.method === 'DELETE') {
     audit(req, 'mcp.revoke', { ...event, target_id: target });
     return;
@@ -165,14 +179,15 @@ function token(req) {
     fail(403, '请选择已有的检索或原文读取权限');
   }
   const bearer = randomBytes(32).toString('hex');
-  const expires = Date.now() + 12 * 3600_000;
+  const hash = digest(bearer);
+  const expires = now + 12 * 3600_000;
   db.prepare(`INSERT INTO mcp_tokens
     (digest, tenant_id, endpoint_id, user_id, space_id, grant_id, can_search, can_read, expires_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(digest(bearer), req.user.tenant_id, target, req.user.id, path.space_id, resource.grant_id,
+    .run(hash, req.user.tenant_id, target, req.user.id, path.space_id, resource.grant_id,
       Number(search), Number(read), expires);
   audit(req, 'mcp.issue', { ...event, target_id: target, detail: [search && 'search', read && 'get_document'].filter(Boolean).join(' + ') });
-  return { token: bearer, expires_at: expires };
+  return { token: bearer, expires_at: expires, token_version: tokenVersion(hash) };
 }
 
 export default function registerConnectors(app) {
