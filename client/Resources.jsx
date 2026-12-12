@@ -34,6 +34,7 @@ function ResourceIcon({ kind }) {
 function Editor({ resource, createKb, createAgent, initialSource, suggestedName, createLibrary, context, onClose, onSave }) {
   const [kind, setKind] = useState(resource?.kind || (createAgent ? 'agent' : 'kb'));
   const [ready, setReady] = useState(false);
+  const [started, setStarted] = useState(null);
   const kb = kind === 'kb';
   const shared = !!context.shared_id;
   const agent = kind === 'agent';
@@ -49,7 +50,7 @@ function Editor({ resource, createKb, createAgent, initialSource, suggestedName,
       method: resource ? 'PUT' : 'POST',
       body: { ...values, ...context, version: resource?.version, kind: resource ? undefined : kind },
     });
-    onSave(result, kind);
+    onSave(result, kind, started);
   }
   const editingName = kb && !shared && (createKb || !!resource);
   return <Modal title={title} wide={!createKb} onClose={onClose}>
@@ -72,6 +73,11 @@ function Editor({ resource, createKb, createAgent, initialSource, suggestedName,
       {configure && <AgentFields {...{ context, resource, initialSource, createLibrary }} onReady={setReady} />}
       {agent && !configure && <p className="muted small-text">当前只能更改简介，原有执行配置将保留。</p>}
       {kb && <p className="muted small-text">简介对有权访问知识库的成员可见。{!resource && '创建后可导入文本、PDF、Word 或 Excel 文档。'}</p>}
+      {createKb && <div>
+        <label className="row"><input type="checkbox" checked={started !== null}
+          onChange={e => setStarted(e.target.checked ? Math.round(performance.now()) : null)} />记录首次问答耗时</label>
+        <p className="muted small-text">从勾选到打开本库的首条回答引用。仅在本页计时，完成后可下载试点记录。</p>
+      </div>}
     </Form>
   </Modal>;
 }
@@ -122,6 +128,7 @@ const detailInterval = row => row?.agent?.index?.queued ? 2000 : row?.agent?.ind
 
 function Detail({ selection, context, data, hubs, notify, back, openHubs, space, openArtifact }) {
   const [seed, setSeed] = useState(null);
+  const [trial, setTrial] = useState(selection.trial);
   const [tab, setTab] = useState(selection.tab);
   const [version, setVersion] = useState('');
   const [edit, setEdit] = useState(null);
@@ -160,6 +167,10 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
   const current = Object.hasOwn(tabs, tab) ? tab : 'content';
   return <>
     <button className="text-btn back" onClick={back}><ArrowLeft size={16} />返回资源库</button>
+    {trial && !trial.opened && <div className="row muted small-text" role="status">
+      首次问答计时中 · 离开引导后清除
+      <button className="text-btn" onClick={() => setTrial(null)}>停止计时</button>
+    </div>}
     {error && <div className="error" role="alert">{error}
       {resource && ' · 暂时无法更新，已保留当前编辑内容。'}
       <button className="text-btn" onClick={reload}>重新检查</button>
@@ -202,12 +213,13 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
           {expanded && !!resource.content && <pre className="resource-content kb-description">{resource.content}</pre>}
           <Knowledge {...{ resource, context, reload, notify }} guided={selection.guided} initialTab={selection.knowledgeTab}
             createAgent={space.role !== 'viewer' && resource.can_search ? () => setSeed({
+              configuring: trial && Math.round(performance.now()),
               name: resource.name, source: { id: resource.id, version: resource.version,
                 shared_id: context.shared_id ?? null, mode: 'search' },
             }) : null} />
         </> : resource.kind === 'agent'
           ? <AgentConsole key={[resource.id, resource.version, resource.agent?.sandbox?.version].join(':')}
-              {...{ resource, context, space, openArtifact }} history={!!version} guided={selection.guided} />
+              {...{ resource, context, space, openArtifact, trial, setTrial }} history={!!version} guided={selection.guided} />
           : resource.kind === 'app'
             ? <Apps key={resource.id + ':' + resource.version} {...{ resource, context, notify }} />
             : <CitedReport content={resource.content} references={resource.references} spaceId={context.space_id} />}
@@ -219,7 +231,8 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
         suggestedName={seed.name.slice(0, 76).toWellFormed() + '问答'} context={{ space_id: space.id }}
         onClose={() => setSeed(null)} onSave={result => {
           setSeed(null);
-          openArtifact(result.id, true);
+          openArtifact(result.id, true, trial && { ...trial, configuring: seed.configuring,
+            asking: Math.round(performance.now()), attempts: 0 });
           notify('已在「' + space.name + '」创建问答 Agent');
         }} />}
       {deleting && <Confirm title="删除知识库" confirmLabel="删除知识库"
@@ -267,7 +280,7 @@ export default function Resources({ data, space, sharedId, setSharedId, openHubs
 
   if (selection) return <Detail key={selection.id} {...{ selection, data, hubs, notify, openHubs, space }}
     context={selection.local ? { space_id: space.id } : context}
-    openArtifact={(id, guided = false) => setSelection({ id, tab: 'content', local: true, guided })}
+    openArtifact={(id, guided = false, trial) => setSelection({ id, tab: 'content', local: true, guided, trial })}
     back={() => setSelection(null)} />;
   const filtered = rows?.items;
   const empty = canCreate && !kind && !search.trim() && !pages.length && !error && filtered?.length === 0;
@@ -334,9 +347,10 @@ export default function Resources({ data, space, sharedId, setSharedId, openHubs
     </div>}
     {!sharedId && space.role === 'owner' && <Deployments space={space} notify={notify} />}
     {creating && canCreate && <Editor key={creating} createAgent={creating === 'agent'} createKb={creating === 'kb'}
-      createLibrary={() => setCreating('kb')} context={context} onClose={() => setCreating(false)} onSave={(result, type) => {
+      createLibrary={() => setCreating('kb')} context={context} onClose={() => setCreating(false)} onSave={(result, type, started) => {
       setCreating(false);
-      setSelection({ id: result.id, tab: 'content', guided: type === 'kb' });
+      const trial = started === null ? null : { started, library: Math.round(performance.now()), kb: result.id };
+      setSelection({ id: result.id, tab: 'content', guided: type === 'kb', trial });
       notify(type === 'kb' ? '已创建知识库' : type === 'agent' ? '已创建 Agent' : '已创建资源');
     }} />}
   </>;

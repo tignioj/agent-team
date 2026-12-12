@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { chromium } from 'playwright';
 import { instance } from '../instance.js';
 import { button, fixture } from './fixture.js';
+import { modelWorkspace } from './model.js';
 
 async function screenshot(page, name) {
   if (process.env.BROWSER_SCREENS) await page.screenshot({ animations: 'disabled', path: 'output/playwright/' + name + '.png' });
@@ -15,15 +17,17 @@ test('首次使用全程通过界面注册、建空间、添加知识、创建�
   const browser = await chromium.launch();
   const page = await browser.newPage({ baseURL, viewport: { width: 1280, height: 840 } });
   page.setDefaultTimeout(7000);
-  const errors = [], created = [];
+  const errors = [], created = [], measurements = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('response', response => {
     if (response.status() >= 400) errors.push([response.url(), response.status()]);
   });
   page.on('request', request => {
     if (request.method() === 'POST' && request.url() === baseURL + '/api/resources') created.push(request.postDataJSON());
+    if (/elapsed_ms|steps_ms|first-answer-v1|试点记录/.test(request.url() + request.postData())) measurements.push(request.url());
   });
   t.after(async () => { await browser.close(); assert.deepEqual(errors, []); });
+  await page.clock.install();
   await page.goto('/');
   await button(page, '创建企业').click();
   await page.getByLabel('企业名称').fill('新手试用');
@@ -41,9 +45,15 @@ test('首次使用全程通过界面注册、建空间、添加知识、创建�
   await dialog.getByText('先准备一份可检索的资料').waitFor();
   assert.ok(await button(dialog, '创建 Agent').isDisabled());
   await button(dialog, '先建知识库').click();
+  const timing = dialog.getByLabel('记录首次问答耗时');
+  assert.equal(await timing.isChecked(), false);
+  await timing.check();
+  await page.clock.fastForward(1100);
   await dialog.getByLabel('知识库名称').fill('产品手册');
   await button(dialog, '创建知识库').click();
   await page.getByText(/简介不会参与检索/).waitFor();
+  await button(page, '停止计时').waitFor();
+  await page.clock.fastForward(2100);
   await button(page, '新建文档').click();
   await dialog.getByLabel('文档名称').fill('售后.md');
   await dialog.getByLabel('文档正文').fill('购买凭证需要保留，样机保修期为三个月。');
@@ -61,17 +71,68 @@ test('首次使用全程通过界面注册、建空间、添加知识、创建�
   await dialog.getByText(/请选择至少一个/).waitFor();
   assert.ok(await button(dialog, '创建 Agent').isDisabled());
   await binding.check();
+  await page.clock.fastForward(3100);
   await button(dialog, '创建 Agent').click();
+  const run = button(page.locator('form.agent-run'), '运行 Agent');
+  const record = button(page, '查看试点记录');
+  await page.getByLabel('检索关键词').fill('不存在的索引');
+  await run.click();
+  await page.getByText(/本次回答没有引用这份知识库/).waitFor();
+  assert.equal(await record.count(), 0);
+  await page.clock.fastForward(4100);
   await page.getByLabel('检索关键词').fill('保修期');
   await screenshot(page, 'first-question-mobile');
-  await button(page.locator('form.agent-run'), '运行 Agent').click();
+  await run.click();
   await button(page, '定位原文').waitFor();
   const cite = page.getByRole('button', { name: /核对引用 1/ });
   await cite.scrollIntoViewIfNeeded();
   await screenshot(page, 'first-answer-mobile');
+  assert.equal(await record.count(), 0);
+  await page.route('**/api/resources/*/documents/*?*', route => route.abort(), { times: 1 });
+  await cite.click();
+  await dialog.locator('.error').waitFor();
+  await button(dialog, '关闭').click();
+  assert.equal(await record.count(), 0);
   await cite.click();
   assert.equal(await dialog.locator('mark').textContent(), '保修期');
   assert.match(await dialog.locator('pre').textContent(), /三个月/);
+  await button(dialog, '关闭').click();
+  await record.click();
+  await dialog.getByText(/试问 2 次/).waitFor();
+  assert.equal(await button(page, '停止计时').count(), 0);
+  const help = dialog.getByLabel('准备文档');
+  await dialog.getByLabel('全部独立完成').check();
+  await help.check();
+  assert.equal(await dialog.getByLabel('全部独立完成').isChecked(), false);
+  await dialog.getByLabel('引用能否支持回答？').selectOption('supported');
+  await screenshot(page, 'first-trial-mobile');
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  async function exportRecord() {
+    const event = page.waitForEvent('download');
+    await button(dialog, '下载试点记录').click();
+    const file = await event;
+    assert.match(file.suggestedFilename(), /^first-answer-[0-9a-f]{8}\.json$/);
+    const raw = await readFile(await file.path(), 'utf8');
+    assert.doesNotMatch(raw, /保修|产品手册|售后|李同学|新手试用|example.test|不存在|space_id|\bkb\b/);
+    return JSON.parse(raw);
+  }
+  const result = await exportRecord();
+  assert.match(result.sample, /^[0-9a-f]{24}$/);
+  const times = Object.values(result.steps_ms);
+  assert.ok(times.length === 4 && times.every((n, i) => n >= (i + 1) * 1000));
+  assert.equal(result.elapsed_ms, times.reduce((total, n) => total + n, 0));
+  assert.deepEqual([result.attempts, result.engine, result.source, result.library_version, result.agent_version,
+    result.revision, result.assessment, result.help], [2,'local','original',2,1,1,'supported',['documents']]);
+  await button(dialog, '关闭').click();
+  await page.clock.fastForward(5000);
+  await button(page, '定位原文').click();
+  await dialog.locator('mark').waitFor();
+  await button(dialog, '关闭').click();
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await record.click();
+  await screenshot(page, 'first-trial');
+  assert.deepEqual(await exportRecord(), result);
+  assert.deepEqual(measurements, []);
   assert.equal(created.length, 2);
   assert.equal(created[1].agent.engine, 'local');
   assert.equal(created[1].agent.sources.length, 1);
@@ -135,4 +196,50 @@ test('共享知识库试用在接收方建 Agent，仅检索授权沿原共享�
   await admin.locator('.citation-excerpt').waitFor({ state: 'detached' });
   await dialog.waitFor({ state: 'detached' });
   assert.equal(await admin.getByText(/保修期两年/).count(), 0);
+});
+
+test('首次问答计时忽略模型未引用的命中，仅检索成员可以用引用摘录完成试点', { timeout: 35000 }, async t => {
+  const { owner, admin, a, api, base, calls } = await modelWorkspace(t, (_, n) =>
+    n === 1 ? '保修期为七天。' : '保修期为七天 [1]。');
+  await admin.goto(base);
+  const dialog = admin.getByRole('dialog');
+  await button(admin, '新建知识库').click();
+  await dialog.getByLabel('记录首次问答耗时').check();
+  await dialog.getByLabel('知识库名称').fill('新流程');
+  const created = admin.waitForResponse(r => r.url().endsWith('/api/resources') && r.request().method() === 'POST');
+  await button(dialog, '创建知识库').click();
+  const { id } = await (await created).json();
+  await button(admin, '新建文档').click();
+  await dialog.getByLabel('文档名称').fill('试用.md');
+  await dialog.getByLabel('文档正文').fill('保修期为七天。');
+  await button(dialog, '新建文档').click();
+  await button(admin, '用 v2 创建问答 Agent').click();
+  await dialog.getByLabel('执行引擎').selectOption('model');
+  await button(dialog, '创建 Agent').click();
+  const form = admin.locator('form.agent-run');
+  await form.getByLabel('任务说明').fill('核对保修');
+  await form.getByLabel(/检索关键词/).fill('保修期');
+  await api(owner, 'PUT', '/resources/' + id + '/members/' + a.id,
+    { version: 0, access: 'read', can_read: false, can_search: true });
+  async function ask() {
+    await form.getByLabel(/允许将本次任务/).check();
+    await button(form, '运行 Agent').click();
+  }
+  await ask();
+  await admin.getByText(/回答没有标注对应引用/).waitFor();
+  await admin.getByText('查看片段', { exact: true }).click();
+  await admin.locator('.citation-excerpt p').waitFor();
+  const record = button(admin, '查看试点记录');
+  assert.equal(await record.count(), 0);
+  await ask();
+  await button(admin, '核对引用 1 · 试用.md').click();
+  await dialog.getByText(/仅允许查看检索片段/).waitFor();
+  await button(dialog, '关闭').click();
+  await record.click();
+  const saved = admin.waitForEvent('download');
+  await button(dialog, '下载试点记录').click();
+  const result = JSON.parse(await readFile(await (await saved).path(), 'utf8'));
+  assert.deepEqual([result.attempts, result.engine, result.source, result.help, result.assessment],
+    [2,'model','excerpt',null,null]);
+  assert.equal(calls.length, 2);
 });

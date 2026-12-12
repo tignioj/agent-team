@@ -4,7 +4,7 @@ import DocumentEditor from './DocumentEditor.jsx';
 import Report from './Report.jsx';
 import './agents.css';
 
-function Original({ reference, spaceId, close }) {
+function Original({ reference, spaceId, close, onInspect }) {
   const [doc, setDoc] = useState(null);
   const [error, setError] = useState('');
   const [editing, setEditing] = useState(false);
@@ -52,6 +52,9 @@ function Original({ reference, spaceId, close }) {
     };
   }, [url, reference.revision]);
   const at = reference.offset;
+  useEffect(() => {
+    if (doc && !error && reference.cited) onInspect?.(reference);
+  }, [doc, error, reference, onInspect]);
   useEffect(() => { mark.current?.scrollIntoView({ block: 'center' }); }, [doc?.revision, at, editing]);
   async function propose(fields) {
     try {
@@ -78,12 +81,14 @@ function Original({ reference, spaceId, close }) {
   </Modal>;
 }
 
-function SourceAction({ reference, open }) {
+function SourceAction({ reference, open, onInspect }) {
   if (reference.extra) return null;
   if (reference.can_read) return <button type="button" className="text-btn" onClick={open}>
     {reference.offset == null ? '查看原文' : '定位原文'}</button>;
   if (!reference.snippet) return <span className="muted small-text">无原文权限</span>;
-  return <details className="citation-excerpt">
+  return <details className="citation-excerpt" onToggle={e => {
+    if (e.currentTarget.open && reference.cited) onInspect?.(reference);
+  }}>
     <summary>查看片段</summary><p>{reference.snippet}</p>
   </details>;
 }
@@ -95,7 +100,7 @@ function identity(spaceId, ref) {
 
 // The Markdown supplies only the displayed number. Access and targets always
 // come from the authorized, ordered references returned with this answer.
-export function CitedReport({ content, references, spaceId, children, check }) {
+export function CitedReport({ content, references, spaceId, children, check, onInspect }) {
   const [selected, setSelected] = useState(null);
   const links = useMemo(() => references?.map(ref => ref.extra || ref.cited === false || (!ref.can_read && !ref.snippet)
     ? null : { name: ref.name, open: () => setSelected(identity(spaceId, ref)) }), [references, spaceId]);
@@ -103,6 +108,9 @@ export function CitedReport({ content, references, spaceId, children, check }) {
   useEffect(() => {
     if (selected && !reference) setSelected(null);
   }, [selected, reference]);
+  useEffect(() => {
+    if (reference?.cited && !reference.can_read && reference.snippet) onInspect?.(reference);
+  }, [reference, onInspect]);
   const close = () => setSelected(null);
   return <>
     {content != null && <Report content={content} links={links} check={check} />}
@@ -113,10 +121,10 @@ export function CitedReport({ content, references, spaceId, children, check }) {
         <span>[{i + 1}] {ref.name} · {ref.extra ? { attachment: '临时附件', space: '空间记忆', personal: '个人记忆', tool: '工具结果' }[ref.extra]
           : '知识库 v' + ref.version + ' · 修订 ' + ref.revision}
           {ref.cited != null && !ref.cited && <small className="muted"> · 命中未引用</small>}</span>
-        <SourceAction reference={ref} open={() => setSelected(identity(spaceId, ref))} />
+        <SourceAction reference={ref} open={() => setSelected(identity(spaceId, ref))} onInspect={onInspect} />
       </div>)}
     </div>}
-    {reference?.can_read ? <Original key={selected} {...{ reference, spaceId, close }} />
+    {reference?.can_read ? <Original key={selected} {...{ reference, spaceId, close, onInspect }} />
       : reference?.snippet && <Modal title={'引用片段 · ' + reference.name} onClose={close}>
         <p className="muted small-text">知识库 v{reference.version} · 修订 {reference.revision} · 仅允许查看检索片段</p>
         <pre className="agent-text">{reference.snippet}</pre>

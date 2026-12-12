@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BookOpen, Bot, Box, ChevronRight, History, Play, Plus, ShieldCheck } from 'lucide-react';
 import { api, providerName, Confirm, formatTime } from './ui.jsx';
 import { usePreview } from './usePreview.js';
-import FirstAnswer from './FirstAnswer.jsx';
+import FirstQuestion from './FirstTrial.jsx';
 import SearchAliases, { aliasError } from './SearchAliases.jsx';
 import RetrievalDetails from './RetrievalDetails.jsx';
 import { Citations, CitedReport } from './Citations.jsx';
@@ -124,7 +124,7 @@ export function AgentFields({ context, resource, initialSource, onReady, createL
   </>;
 }
 
-export default function AgentConsole({ resource, context, space, history, openArtifact, guided }) {
+export default function AgentConsole({ resource, context, space, history, openArtifact, guided, trial, setTrial }) {
   const { agent } = resource;
   const [scriptMode, setScriptMode] = useState(false);
   const [session, setSession] = useState(null);
@@ -149,7 +149,15 @@ export default function AgentConsole({ resource, context, space, history, openAr
     form.current?.elements.namedItem('q')?.focus();
   }
   const clear = () => { setResult(null); setError(''); setOutput('preview'); setQuestion({ q: '', task: '' }); };
-  const conversation = useConversation({ resource, context, space, ready: ready && !sandbox, busy, reset: clear, reuse });
+  const onInspect = trial && !trial.opened && trial.attempts > 0 ? ref => {
+    if (!ref.cited || ref.extra || ref.kb_id !== trial.kb) return;
+    const opened = Math.round(performance.now());
+    const sample = Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('');
+    setTrial(current => !current || current.opened ? current : { ...current, opened, sample,
+      engine: agent.engine, source: ref.can_read ? 'original' : 'excerpt',
+      libraryVersion: ref.version, agentVersion: resource.version, revision: ref.revision });
+  } : undefined;
+  const conversation = useConversation({ resource, context, space, ready: ready && !sandbox, busy, reset: clear, reuse, onInspect });
   useLayoutEffect(() => {
     if (sandbox) return;
     const confirmation = form.current?.elements.namedItem('confirm');
@@ -186,6 +194,7 @@ export default function AgentConsole({ resource, context, space, history, openAr
     setError('');
     setBusy(true);
     setResult(null);
+    if (!sandbox && trial && !trial.opened) setTrial(current => current && { ...current, attempts: current.attempts + 1 });
     try {
       const response = await api(path, { method: 'POST', body: {
         ...context, q: values.q, task: values.task, confirm_model: values.confirm === 'on',
@@ -205,10 +214,8 @@ export default function AgentConsole({ resource, context, space, history, openAr
     finally { setBusy(false); }
   }
   return <div className="agent-board stack">
-    {guided && ready && !sandbox && !result && !runs.length && <FirstAnswer step={3}>
-      <p>{agent.engine === 'local' ? '输入文档中出现的关键词，点击「运行 Agent」。' : '填写任务说明，核对发送范围后确认运行。'}
-        点击回答中的引用编号核对资料，有原文权限时可直接定位到具体段落。</p>
-    </FirstAnswer>}
+    {guided && ready && !sandbox && <FirstQuestion {...{ trial, setTrial, result, error }}
+      engine={agent.engine} hasHistory={runs.length > 0} />}
     {resource.content && <p className="agent-text">{resource.content}</p>}
     {agent && <div className="agent-abilities row">
       <span className="badge"><Bot size={14} />{agent.engine === 'local' && !agent.sources_count ? 'Python 3' : engines[agent.engine]}</span>
@@ -291,7 +298,7 @@ export default function AgentConsole({ resource, context, space, history, openAr
             : <pre className="sandbox-output">{result.answer}</pre>}
           <Citations references={result.references} spaceId={context.space_id} />
         </> : <CitedReport content={result.answer} references={result.references}
-          spaceId={context.space_id} check={agent.engine === 'model'} />}
+          spaceId={context.space_id} check={agent.engine === 'model'} onInspect={onInspect} />}
       </section>}
       {!!runs.length && <details className="run-history">
         <summary><History size={15} /> 我的运行记录 · 最近 {runs.length} 次</summary>
