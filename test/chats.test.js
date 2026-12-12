@@ -216,3 +216,51 @@ test('名单标记只覆盖可见项，隐藏期间可改名，成员恢复可�
     version: inactive.version, roster_version: inactive.roster_version }, 409);
   assert.equal((await detail(owner)).members.length, 3);
 });
+
+test('历史引用异常只隔离关联消息和待办，合法旧格式仍可重查并受撤权约束', async t => {
+  const { db, call, editor, owner, root, chat, ask, detail, send, kb } = await fixture(t, 'chat-guard');
+  await send(owner, ask);
+  const answer = (await detail(editor)).messages.at(-1);
+  const quoting = await send(editor, { reply_to: answer.id, content: '引用资料的说明' });
+  const next = await send(owner, { reply_to: quoting.id, content: '继续引用的内容' });
+  await send(owner, { content: '独立的普通消息' });
+  const task = await call(owner.cookie, 'POST', chat + '/tasks', { title: '引用任务标题', chat_version: 1,
+    source_id: next.id, assignee_id: editor.id, reviewer_id: owner.id });
+  const original = db.prepare('SELECT * FROM chat_messages WHERE id=?');
+  const record = original.get(answer.id);
+  const middle = original.get(quoting.id);
+  const restore = db.prepare('UPDATE chat_messages SET inputs=?,lineage=?,reply_to=? WHERE id=?');
+  const inbox = async () => (await call(editor.cookie, 'GET', root + '/inbox')).items;
+  assert.equal((await inbox())[0].id, task.id);
+  const bad = async () => {
+    const { messages, tasks } = await detail(editor);
+    assert.ok(messages.at(-2).restricted && messages.at(-3).restricted);
+    assert.ok(tasks[0].restricted);
+    assert.equal(messages.at(-1).content, '独立的普通消息');
+    assert.doesNotMatch(JSON.stringify([messages, tasks]), /继续引用的内容|引用资料的说明|引用任务标题/);
+    assert.equal((await inbox()).length, 0);
+    await send(editor, { content: '引用失败', reply_to: next.id }, 403);
+  };
+  for (const lineage of ['{}', 'null', '{"agents":[],"inputs":[]}', '{"agents":false}', '{"inputs":{}}']) {
+    restore.run('[]', lineage, middle.reply_to, middle.id);
+    await bad();
+  }
+  restore.run('[]', middle.lineage, next.id, middle.id);
+  await bad();
+  restore.run('[]', middle.lineage, middle.reply_to, middle.id);
+  const input = JSON.parse(record.inputs)[0];
+  for (const inputs of [[], {}, [null], [{ ...input, mode: 'search' }], [{ ...input, revision: '1' }]]) {
+    restore.run(JSON.stringify(inputs), '{}', null, record.id);
+    await bad();
+    const messages = (await detail(editor)).messages;
+    assert.equal(messages[1].content, '');
+    assert.ok(messages[1].restricted);
+  }
+  const { offset, length, cited, ...legacy } = input;
+  restore.run(JSON.stringify([legacy]), '{}', null, record.id);
+  const previous = { ...JSON.parse(middle.lineage), inputs: [legacy] };
+  for (const id of [quoting.id, next.id]) db.prepare('UPDATE chat_messages SET lineage=? WHERE id=?').run(JSON.stringify(previous), id);
+  assert.equal((await detail(editor)).messages.at(-2).content, '继续引用的内容');
+  await call(owner.cookie, 'PUT', '/resources/' + kb.id + '/members/' + editor.id, { access: 'none', version: 0 });
+  await bad();
+});

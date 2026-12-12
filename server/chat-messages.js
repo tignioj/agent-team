@@ -3,9 +3,10 @@ import { visibleResources } from './resource-access.js';
 import { agentLimits, policy, resolveSource } from './agent-config.js';
 import { readableInputs } from './evidence.js';
 import { space } from './chat-access.js';
+import { inspectMessage, provenanceFields } from './message-integrity.ts';
 
-const select = `SELECT m.id, m.user_id, u.name, m.content, m.created_at, m.reply, m.use_sandbox,
-  m.inputs, m.lineage, m.reply_to, m.run_id, r.agent_id, r.agent_version, r.engine FROM chat_messages m
+const metadata = provenanceFields + ', m.lineage, m.reply_to';
+const select = `SELECT ${metadata}, m.user_id, u.name, m.content, m.created_at FROM chat_messages m
   JOIN users u ON u.id=m.user_id LEFT JOIN agent_runs r ON r.id=m.run_id WHERE m.chat_id=?`;
 
 // Only call after chatFor has authorized membership. Cache for one SQLite
@@ -25,24 +26,47 @@ export function messagesFor(req, visible) {
     }
     visible = { get, has: id => !!get(id) };
   }
-  const evidence = new Map(), rows = new Map();
+  const evidence = new Map(), rows = new Map(), checked = new Map();
   const find = db.prepare(select + ' AND m.id=?');
+  const ancestor = db.prepare(`SELECT ${metadata} FROM chat_messages m
+    LEFT JOIN agent_runs r ON r.id=m.run_id WHERE m.chat_id=? AND m.id=?`);
+  // Verify each ancestor at most once per snapshot. Ordinary quotes can
+  // nest indefinitely, so never recurse or copy their text into the stack.
+  function inspect(row) {
+    const pending = [];
+    let current = row;
+    while (current && !checked.has(current.id)) {
+      pending.push(current);
+      const parent = current.reply_to;
+      if (!parent || parent >= current.id || checked.has(parent)) break;
+      current = ancestor.get(chatId, parent);
+    }
+    while (pending.length) {
+      const item = pending.pop();
+      checked.set(item.id, inspectMessage(item, checked.get(item.reply_to)?.guard));
+    }
+    return checked.get(row.id);
+  }
   function read(row) {
     if (rows.has(row.id)) return rows.get(row.id);
-    const { agent_id, agent_version, inputs, lineage, reply, use_sandbox, run_id, reply_to, engine, ...fields } = row;
+    const { id, user_id, created_at, agent_id, agent_version, reply, use_sandbox, run_id, reply_to, engine } = row;
+    const info = inspect(row);
+    if (!info) {
+      const record = { message: { id, user_id, created_at, content: '', name: '群消息', restricted: true, invalid: true } };
+      rows.set(id, record);
+      return record;
+    }
     const agent = visible.get(agent_id);
-    const direct = JSON.parse(inputs);
-    const { agents = [], inputs: prior = [] } = JSON.parse(lineage);
+    const { direct, prior: { agents, inputs: prior }, guard } = info;
     const references = readableInputs(user, path, direct, evidence);
     const upstream = readableInputs(user, path, prior, evidence);
     const restricted = !!(reply && !agent) || !references || !upstream || agents.some(id => !visible.has(id));
-    const message = { ...fields, use_sandbox: !!use_sandbox, restricted, content: restricted ? '' : row.content,
+    const message = { id, user_id, created_at, use_sandbox: !!use_sandbox, restricted, content: restricted ? '' : row.content,
       ...(!restricted && references.length && { references }),
       ...(!restricted && reply && !use_sandbox && engine === 'model' && { model: true }),
       ...(!restricted && upstream.length && { upstream }),
       name: reply ? agent?.name ?? 'Agent' : row.name, agent_id: reply && agent ? agent.id : null,
       target_name: !reply && agent_id ? agent?.name ?? 'Agent' : null };
-    const guard = { agents: [...new Set([...agents, ...(reply ? [agent_id] : [])])], inputs: [...direct, ...prior] };
     const record = { message, guard, direct, prior, reply_to, run_id, agent_version,
       context: { author: message.name, content: message.content.slice(0, 4000).toWellFormed() } };
     rows.set(row.id, record);

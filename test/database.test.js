@@ -316,3 +316,55 @@ test('快照核对群任务进度、消息归属和执行记录，兼容没有�
     } finally { live.close(); }
   }
 });
+
+test('备份逐层核对群引用、原运行和文档修订，跨群同样的空依赖不能混用', async t => {
+  const { path } = await instance(t);
+  const { owner, editor, db, request, root, agent, kb } = await workspace(t, 'snapshot-quotes');
+  const create = async name => root + '/chats/' + (await request(owner, 'POST', root + '/chats',
+    { name, member_ids: [editor.id], agent_ids: [agent.id] })).id;
+  const first = await create('甲群'), other = await create('乙群');
+  const message = body => request(owner, 'POST', first + '/messages', body);
+  const outsider = await request(owner, 'POST', other + '/messages', { content: '异群消息' });
+  const source = await message({ content: '原始消息' });
+  const plain = await message({ content: '人工转述', reply_to: source.id });
+  await message({ agent_id: agent.id, version: 1, content: '保修' });
+  const answer = (await request(owner, 'GET', first)).messages.at(-1);
+  const quoting = await message({ content: '带原文的引用', reply_to: answer.id });
+  await message({ content: '另一分支', reply_to: answer.id });
+  await message({ content: '深层引用', reply_to: quoting.id });
+  await request(owner, 'PUT', '/resources/' + kb.id + '/members/' + editor.id, { version: 0, access: 'none' });
+  const good = path + '.quotes';
+  await backup(db, good);
+  assert.match((await cli(good, 'verify', good)).stdout, /群消息引用/);
+  await cli(good, 'restore', good, good + '.restored');
+  const bad = [
+    ['UPDATE chat_messages SET reply_to=? WHERE id=?', outsider.id, plain.id],
+    ['UPDATE chat_messages SET reply_to=? WHERE id=?', plain.id, plain.id],
+    ["UPDATE chat_messages SET lineage='{}' WHERE id=?", quoting.id],
+    ["UPDATE chat_messages SET lineage=json_set(lineage,'$.agents',json('[]')) WHERE id=?", quoting.id],
+    ["UPDATE chat_messages SET inputs='[]' WHERE id=?", answer.id],
+    ["UPDATE chat_messages SET inputs=json_set(inputs,'$[0].revision',24) WHERE id=?", answer.id],
+    ["UPDATE chat_messages SET inputs=json_set(inputs,'$[0].mode','read') WHERE id=?", answer.id],
+    ['UPDATE chat_messages SET user_id=? WHERE id=?', editor.id, answer.id],
+  ];
+  for (const [index, [sql, ...args]] of bad.entries()) {
+    const file = good + '-damaged-' + index;
+    await copyFile(good, file);
+    const copy = new DatabaseSync(file);
+    try {
+      assert.equal(copy.prepare(sql).run(...args).changes, 1);
+      assert.equal(copy.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+      assert.deepEqual(copy.prepare('PRAGMA foreign_key_check').all(), []);
+    } finally { copy.close(); }
+    const before = await readFile(file);
+    for (const command of [['verify', file], ['restore', file, path]]) {
+      await assert.rejects(cli(file, ...command), err => {
+        assert.match(err.stderr, /群消息引用/);
+        assert.doesNotMatch(err.stderr, /原始消息|异群消息|带原文的引用|保修期两年/);
+        return true;
+      });
+    }
+    await assert.rejects(stat(path), { code: 'ENOENT' });
+    assert.deepEqual(await readFile(file), before);
+  }
+});

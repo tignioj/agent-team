@@ -179,7 +179,7 @@ export function ChatMessage({ message, me, spaceId, quote, task }) {
         {message.quote && !message.restricted && <blockquote className="chat-quote">{message.quote.restricted ?
           '原消息已不可见' : message.quote.name + ' · ' + message.quote.content}</blockquote>}
         {message.target_name && <strong className="chat-mention">@{message.target_name} </strong>}
-        {message.restricted ? <span className="muted">你没有权限查看此回复。</span>
+        {message.restricted ? <span className="muted">{message.invalid ? '消息来源记录异常，请联系管理员核查。' : '你没有权限查看此回复。'}</span>
           : message.use_sandbox ? <pre>{message.content}</pre>
           : agent ? <CitedReport content={message.content} references={message.references} spaceId={spaceId} check={message.model} />
           : <span>{message.content}</span>}
