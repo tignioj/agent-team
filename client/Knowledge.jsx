@@ -4,6 +4,7 @@ import {
   Plug, Search, Trash2, Upload,
 } from 'lucide-react';
 import { api, Confirm, Empty, formatTime, Modal } from './ui.jsx';
+import { useWorkspaceData } from './workspace-data.js';
 import Connectors from './Connectors.jsx';
 import DocumentEditor, { fileSize } from './DocumentEditor.jsx';
 import FirstAnswer from './FirstAnswer.jsx';
@@ -93,11 +94,13 @@ function SearchPanel({ url, documents, canRead, open }) {
   </div>;
 }
 
+const documentInterval = row => row?.documents.some(item => item.status === 'queued') ? 1200 : 30000;
+
 function Documents({ resource, context, reload, notify, base, query, tab, setTab, guided, createAgent }) {
-  const [snapshot, setSnapshot] = useState(null);
+  // Revalidate the visible document set independently. A pinned publication
+  // may keep the same resource metadata while a document leaves its scope.
+  const { data: snapshot, error, status, reload: refresh } = useWorkspaceData(base + '?' + query, documentInterval, resource);
   const documents = snapshot?.version === resource.version ? snapshot.documents : null;
-  const [error, setError] = useState('');
-  const [refresh, setRefresh] = useState(0);
   const [modal, setModal] = useState(null);
   const shared = !!context.shared_id;
   const body = { ...context, version: resource.version };
@@ -106,31 +109,14 @@ function Documents({ resource, context, reload, notify, base, query, tab, setTab
   const download = item => resource.can_download ? '/api' + base + '/' + item.id + '/download?' + query : null;
 
   useEffect(() => {
-    const controller = new AbortController();
-    let timer;
-    async function load() {
-      try {
-        const result = await api(base + '?' + query, { signal: controller.signal });
-        if (controller.signal.aborted) return;
-        setSnapshot(result);
-        // A document can become source-only while a share stays pinned to the same version.
-        setModal(current => {
-          if (!current?.item) return current;
-          if (current.version !== result.version) return current.mode === 'edit' && !shared ? current : null;
-          return result.documents.some(item => item.id === current.item.id) ? current : null;
-        });
-        setError('');
-        if (result.documents.some(item => item.status === 'queued')) timer = setTimeout(load, 1200);
-      } catch (err) {
-        if (controller.signal.aborted) return;
-        setSnapshot(null);
-        if ([403, 404].includes(err.status)) setModal(null);
-        setError(err.message);
-      }
-    }
-    load();
-    return () => { controller.abort(); clearTimeout(timer); };
-  }, [base, query, resource, refresh, shared]);
+    if ([401, 403, 404].includes(status)) return setModal(null);
+    if (!snapshot) return;
+    setModal(current => {
+      if (!current?.item) return current;
+      if (current.version !== snapshot.version) return current.mode === 'edit' && !shared ? current : null;
+      return snapshot.documents.some(item => item.id === current.item.id) ? current : null;
+    });
+  }, [snapshot, status, shared]);
 
   async function open(mode, item, hit) {
     const loading = { mode: 'loading', item, version: resource.version };
@@ -166,7 +152,7 @@ function Documents({ resource, context, reload, notify, base, query, tab, setTab
   async function retry(item) {
     try {
       await api(base + '/' + item.id + '/retry', { method: 'POST', body: { ...body, revision: item.revision } });
-      setRefresh(current => current + 1);
+      refresh();
       notify('已重新提交索引任务');
     } catch (err) { notify(err.message, 'error'); }
   }
@@ -206,7 +192,7 @@ function Documents({ resource, context, reload, notify, base, query, tab, setTab
     </div>}
     {tab === 'connect' ? <Connectors key={query} {...{ resource, context, reload, notify }} />
     : error ? <div className="row list-item"><p className="error" role="alert">{error}</p>
-      <button className="btn small" onClick={reload}>重试</button></div>
+      <button className="btn small" onClick={refresh}>重试</button></div>
     : !documents ? <p className="muted list-item" role="status">正在加载文档…</p>
     : tab === 'search' ? <SearchPanel url={base + '/search?' + query} documents={documents}
         canRead={resource.can_read} open={open} />

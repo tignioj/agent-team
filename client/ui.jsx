@@ -10,20 +10,35 @@ export function setActingUser(userId) {
   actingUser = userId;
 }
 
-export async function api(path, { body, method = 'GET', ...options } = {}) {
+export async function api(path, { body, method = 'GET', view, ...options } = {}) {
   const headers = { 'Content-Type': 'application/json' };
-  if (actingUser && path !== '/session') headers['X-Acting-User'] = actingUser;
+  const actor = actingUser;
+  if (actor && path !== '/session') headers['X-Acting-User'] = actor;
+  const previous = view?.current;
+  if (method === 'GET' && previous?.actor === actor && previous?.path === path) {
+    headers['If-None-Match'] = previous.tag;
+  }
   const response = await fetch('/api' + path, {
     ...options, method,
     headers,
     body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
   });
+  const tag = response.headers.get('ETag');
+  if (response.status === 304 && tag && headers['If-None-Match'] === tag) {
+    // Some browsers expose an empty stream for a manually validated GET.
+    // Drain it so a completed refresh is not reported as an aborted request.
+    await response.text();
+    return previous.data;
+  }
   const result = await response.json();
   if (!response.ok) {
     if (response.status === 401 && path !== '/login') {
       window.dispatchEvent(new Event('session-expired'));
     }
     throw Object.assign(new Error(result.error || '操作失败'), { status: response.status });
+  }
+  if (view && tag && method === 'GET' && !options.signal?.aborted && actingUser === actor) {
+    view.current = { path, actor, tag, data: result };
   }
   return result;
 }

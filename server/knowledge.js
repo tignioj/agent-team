@@ -5,6 +5,7 @@ import { chunkSize, maxQueryLength } from './indexing.js';
 import { containsCodes, identifiers, minMatches, queryTerms, rankPassages } from './retrieval.ts';
 import { getDocument, listDocuments, visible, indexStatus } from './document-access.js';
 import { wakeQueue } from './job-queue.js';
+import { readView } from './revalidated-view.js';
 
 function access(req, action, { retry = false } = {}) {
   const reading = req.method === 'GET' || req.method === 'HEAD';
@@ -227,19 +228,17 @@ export function search(req) {
 
 export default function registerKnowledge(app) {
   const root = '/api/resources/:id/documents';
-  app.get(root, route(req => {
+  app.get(root, readView('document.list', req => {
     const { params, event } = access(req);
     const documents = listDocuments(params);
-    audit(req, 'document.list', event);
-    return { documents, version: params.version };
+    return { data: { documents, version: params.version }, event };
   }));
   app.get(root + '/search', route(search));
-  app.get(root + '/:docId', route(req => {
+  app.get(root + '/:docId', readView('document.read', req => {
     const { params, event, path, resource } = access(req, 'can_read');
     const doc = getDocument(params, req.params.docId, true);
-    audit(req, 'document.read', { ...event, target_id: doc.id });
     if (path.shared_id && resource.can_write && !doc.imported) doc.can_propose = true;
-    return doc;
+    return { data: doc, event: { ...event, target_id: doc.id } };
   }));
   app.get(root + '/:docId/download', route(req => {
     const { params, event } = access(req, 'can_download');

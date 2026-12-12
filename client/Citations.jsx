@@ -15,12 +15,13 @@ function Original({ reference, spaceId, close }) {
   const url = path + '?' + new URLSearchParams(context);
   useEffect(() => {
     let controller;
+    const view = {};
     async function check() {
       controller?.abort();
       controller = new AbortController();
       const { signal } = controller;
       try {
-        const row = await api(url, { signal });
+        const row = await api(url, { signal, view });
         if (signal.aborted) return;
         if (row.revision !== reference.revision) {
           setDoc(null);
@@ -32,6 +33,7 @@ function Original({ reference, spaceId, close }) {
         if (!row.can_propose) setEditing(false);
       } catch (err) {
         if (signal.aborted) return;
+        view.current = null;
         if ([401, 403, 404].includes(err.status)) { setDoc(null); setEditing(false); }
         setError(err.message);
       }

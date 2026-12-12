@@ -111,6 +111,7 @@ function Exports({ resource, context, notify }) {
 
 const localDraft = row => row.kind === 'kb' || row.kind === 'agent';
 const editingDraft = () => true;
+const detailInterval = row => row?.agent?.index?.queued ? 2000 : row?.agent?.index?.gap ? 15000 : 30000;
 
 function Detail({ selection, context, data, hubs, notify, back, openHubs, space, openArtifact }) {
   const [seed, setSeed] = useState(null);
@@ -122,7 +123,7 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
   const query = new URLSearchParams(context);
   if (version) query.set('version', version);
   const path = '/resources/' + selection.id + '?' + query;
-  const { data: resource, error, reload } = useWorkspaceData(path, 30000, data, {
+  const { data: resource, error, reload } = useWorkspaceData(path, detailInterval, data, {
     retainOnOutage: context.shared_id ? undefined : edit ? editingDraft : localDraft,
   });
   const kb = resource?.kind === 'kb';
@@ -138,13 +139,6 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
     if (!resource?.can_manage) setDeleting(null);
     if (!resource?.can_search || (context.shared_id && seed?.source.version !== resource.version)) setSeed(null);
   }, [resource, context.shared_id, seed]);
-
-  useEffect(() => {
-    const index = resource?.agent?.index;
-    if (!index?.queued && !index?.gap) return;
-    const timer = setTimeout(reload, index.queued ? 2000 : 15000);
-    return () => clearTimeout(timer);
-  }, [resource, reload]);
 
   function changeVersion(next) {
     if (next === version) return;

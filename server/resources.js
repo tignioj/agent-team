@@ -10,6 +10,7 @@ import registerSpreadsheets, { tablePreview } from './spreadsheets.js';
 import { previewGrant } from './grant-impact.js';
 import { compatibleAgents, publishTogether } from './releases.js';
 import { withExcerpts } from './evidence.js';
+import { readView } from './revalidated-view.js';
 
 function contentOf(input) {
   if (typeof input.content !== 'string' || input.content.length > 65536 || input.content.includes('\0')) {
@@ -45,7 +46,6 @@ function resourceDetails(req, path, resource) {
     WHERE g.tenant_id = ? AND g.resource_id = ? AND g.active = 1 AND h.dissolved_at IS NULL
     ORDER BY h.name, s.name, g.role
   `).all(user.tenant_id, resource.id) : [];
-  audit(req, 'resource.read', { ...path, resource_id: resource.id, version });
   return {
     ...resource, name, content, versions, members, grants, version, ...draftQueue(user, path, resource),
     ...(resource.references && { references: withExcerpts(user, resource.references) }),
@@ -362,7 +362,7 @@ function attachment(resourceId, version, content) {
 export default function registerResources(app) {
   registerSpreadsheets(app);
   registerDrafts(app);
-  app.get('/api/resources', route(req => {
+  app.get('/api/resources', readView('resource.list', req => {
     const path = context(req.query);
     const q = req.query.q ? requiredText(req.query.q, '搜索内容', 160) : '';
     const { limit, after, kind = null } = req.query;
@@ -379,8 +379,7 @@ export default function registerResources(app) {
     }
     const resources = visibleResources(req.user, path, null, q, kind, page);
     if (!resources) fail(403, '没有该空间的访问权限');
-    audit(req, 'resource.list', path);
-    return resources;
+    return { data: resources, event: path };
   }));
 
   app.post('/api/resources', route(req => {
@@ -399,9 +398,10 @@ export default function registerResources(app) {
     return result;
   }));
 
-  app.get('/api/resources/:id', route(req => {
+  app.get('/api/resources/:id', readView('resource.read', req => {
     const path = context(req.query);
-    return resourceDetails(req, path, requireResource(req.user, path, req.params.id));
+    const data = resourceDetails(req, path, requireResource(req.user, path, req.params.id));
+    return { data, event: { ...path, resource_id: data.id, version: data.version } };
   }));
   app.put('/api/resources/:id', route(editResource));
   app.delete('/api/resources/:id', route(req => {

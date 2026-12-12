@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './ui.jsx';
 
 // Only retain results for the current actor's space and path. A local editor
 // may keep a draft through a temporary outage, never after an access denial.
 export function useWorkspaceData(path, interval = 30000, revision, { delay = 0, retainOnOutage } = {}) {
   const [snapshot, setSnapshot] = useState({});
+  const view = useRef(null);
   const [refresh, request] = useState(0);
   const reload = useCallback(() => request(n => n + 1), []);
   useEffect(() => {
+    if (view.current?.path !== path) view.current = null;
     if (!path) {
       setSnapshot({});
       return;
@@ -23,11 +25,14 @@ export function useWorkspaceData(path, interval = 30000, revision, { delay = 0, 
       controller = new AbortController();
       const { signal } = controller;
       let poll = true;
+      let current;
       try {
-        const data = await api(path, { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) });
-        if (!signal.aborted) setSnapshot({ path, data });
+        current = await api(path, { view, signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) });
+        if (!signal.aborted) setSnapshot(previous =>
+          previous.path === path && previous.data === current && !previous.error ? previous : { path, data: current });
       } catch (error) {
         if (signal.aborted) return;
+        view.current = null;
         // Retry a revoked path on an explicit refresh or a foreground event,
         // without repeatedly logging the same refusal on an idle page.
         poll = ![401, 403, 404].includes(error.status);
@@ -38,7 +43,9 @@ export function useWorkspaceData(path, interval = 30000, revision, { delay = 0, 
           return { path, status: error.status, error: message, data: keep ? previous.data : undefined };
         });
       } finally {
-        if (poll && !signal.aborted && interval) timer = setTimeout(load, interval);
+        if (poll && !signal.aborted && interval) {
+          timer = setTimeout(load, typeof interval === 'function' ? interval(current) : interval);
+        }
       }
     }
     function restore(event) {

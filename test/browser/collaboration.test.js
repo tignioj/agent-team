@@ -182,3 +182,45 @@ test('锁定能力配置后关闭旧 Agent 编辑器，撤回上游时关闭报�
   await admin.getByText(/资源不可用或没有访问权限/).waitFor();
   assert.equal(await admin.getByText(/保修期两年/).count(), 0);
 });
+
+test('共享版本未变时仍复查每篇文档，收紧范围后移除旧原文和检索片段', { timeout: 30000 }, async t => {
+  const { owner, admin, kb, path, local, post, api } = await fixture(t);
+  const hub = await post(owner, '/hubs', { ...local, name: '发布协作' });
+  const { id } = await post(admin, '/spaces', { name: '交付团队' });
+  const membership = '/hubs/' + hub.id + '/spaces/' + id;
+  await post(admin, membership + '/apply', {});
+  await post(owner, membership + '/approve', { version: 1 });
+  const root = '/resources/' + kb.id;
+  await post(owner, root + '/grants', { shared_id: hub.id, target_space_id: id, resource_version: 2,
+    access: 'read', can_read: true, can_search: true });
+  await admin.goto('/');
+  await button(admin, '切换空间').click();
+  await button(admin, '交付团队').click();
+  await button(admin, '共享资源').click();
+  await button(admin, '查看 产品手册').click();
+  await button(admin, '检索测试').click();
+  await admin.getByLabel('检索文档内容').fill('保修');
+  await button(admin, '检索').click();
+  await button(admin, '定位原文').click();
+  await admin.getByRole('dialog').getByText(/保修期两年/).waitFor();
+  const aborted = [];
+  admin.on('requestfailed', req => { if (req.url().includes(root)) aborted.push(req.failure().errorText); });
+  async function validate() {
+    const check = route => admin.waitForResponse(r => new URL(r.url()).pathname === '/api' + route);
+    const detail = check(root);
+    const docs = check(root + '/documents');
+    await admin.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const responses = await Promise.all([detail, docs]);
+    await Promise.all(responses.map(r => r.finished()));
+    return responses.map(r => r.status());
+  }
+  assert.deepEqual(await validate(), [304,304]);
+  assert.equal(await admin.getByRole('dialog').count(), 1);
+  await api(owner, 'PUT', path, { ...local, version: 2, name: '售后.md', scope: 'local', content: '仅本地修订' });
+  assert.deepEqual(await validate(), [304,200]);
+  await admin.getByRole('dialog').waitFor({ state: 'detached' });
+  await admin.getByText('未找到匹配片段').waitFor();
+  assert.equal(await admin.locator('.kb-hit').count(), 0);
+  assert.doesNotMatch(await admin.locator('body').textContent(), /仅本地修订|保修期两年/);
+  assert.deepEqual(aborted, []);
+});
