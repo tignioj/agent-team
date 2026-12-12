@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { reasons as reasonLabels, reviewError } from '../../shared/business-review.ts';
+import { reasons as reasonLabels, reviewError, reviewSummary } from '../../shared/business-review.ts';
 
 const check = (valid, message) => { if (!valid) throw new Error(message); };
 const text = (value, limit) => typeof value === 'string' && value.trim() && value.length <= limit &&
@@ -126,14 +126,6 @@ export function summarize(rows) {
   const relevant = rows.filter(r => r.metrics.recall !== null);
   const answerable = rows.filter(r => r.sample.required);
   const negatives = rows.filter(r => r.sample.reason);
-  const reviewed = rows.filter(r => r.review);
-  const judged = reviewed.filter(r => r.sample.reason);
-  const judgedPositive = reviewed.filter(r => r.sample.required);
-  const facts = reviewed.flatMap(r => r.review.facts);
-  const supportedFacts = facts.filter(f => f.supported).length;
-  const correct = judged.filter(r => r.review.decision === 'declined').length;
-  const refused = judgedPositive.filter(r => r.review.decision === 'declined');
-  const ids = cases => cases.map(r => r.sample.id);
   const latency = rows.map(r => r.ms).sort((a, b) => a - b);
   const reasonsCovered = reasons.map(why => {
     const group = negatives.filter(r => r.sample.reason === why);
@@ -152,18 +144,7 @@ export function summarize(rows) {
     passages: sum(answerable, r => r.sample.required.length), covered: sum(answerable, r => r.metrics.covered),
     negative: negatives.length, empty: negatives.filter(r => r.metrics.empty).length,
     byReason: Object.fromEntries(reasonsCovered),
-    reviewed: reviewed.length, judgedNegative: judged.length,
-    correctRefusals: correct, correctRefusal: ratio(correct, judged.length),
-    judgedPositive: judgedPositive.length,
-    falseRefusals: refused.length, falseRefusal: ratio(refused.length, judgedPositive.length),
-    facts: facts.length, supportedFacts, supported: ratio(supportedFacts, facts.length),
-    followUp: {
-      pending: ids(rows.filter(r => !r.review)),
-      unsupported: ids(reviewed.filter(r => r.review.facts.some(f => !f.supported))),
-      answeredWithoutEvidence: ids(judged.filter(r => r.review.decision === 'answered')),
-      falseRefusal: ids(refused),
-      unclear: ids(reviewed.filter(r => r.review.decision === 'unclear')),
-    },
+    ...reviewSummary(rows),
     p95ms: latency[Math.ceil(rows.length * .95) - 1] ?? null,
     incomplete: answerable.filter(r => !r.metrics.complete).map(r => r.sample.id),
     needsReview: negatives.filter(r => !r.metrics.empty).map(r => r.sample.id),

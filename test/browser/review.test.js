@@ -30,6 +30,7 @@ test('离线复核页只展示文本，保留待确认草稿，核对引文并�
   for (const entry of questions.entries) entry.answer = '无法核实';
   questions.entries[0].answer = '预计五天 [1]。\n\n' + inert;
   questions.entries[1].answer = '结论 [2]';
+  questions.entries.find(e => e.prompt.id === 'S11').answer = '金卡客户可申请优先备机。';
   writeFileSync(packet, JSON.stringify(questions));
   evaluate('--answers-in', packet, '--review-out', review);
 
@@ -109,6 +110,54 @@ test('离线复核页只展示文本，保留待确认草稿，核对引文并�
   await page.getByText('已确认 2 / 16').waitFor();
   await open('S01');
   assert.equal(await claim.inputValue(), '预计五天');
+  const stats = page.locator('.stats');
+  await stats.getByText('复核统计').click();
+  const ratios = () => stats.locator('dd').allTextContents();
+  assert.deepEqual(await ratios(), ['100.0%1 / 1', '100.0%1 / 1', '0.0%0 / 1']);
+  await claim.fill('尚未核实的修改');
+  assert.deepEqual(await ratios(), ['—', '100.0%1 / 1', '—']);
+  await button(page, '放弃本题草稿').click();
+  assert.deepEqual(await ratios(), ['100.0%1 / 1', '100.0%1 / 1', '0.0%0 / 1']);
   await button(page, '撤销本题判定').click();
   await page.getByText('已确认 1 / 16').waitFor();
+  assert.deepEqual(await ratios(), ['—', '100.0%1 / 1', '—']);
+  await open('S02');
+  await check('表述不清');
+  await submit();
+  await open('S03');
+  await check('明确拒答');
+  await submit();
+  await open('S11');
+  await check('已作答');
+  await button(page, '添加事实').click();
+  await claim.fill('金卡客户可申请优先备机');
+  await check('缺少支持');
+  await submit();
+  const select = page.getByLabel('复核状态');
+  const results = page.getByRole('navigation').getByRole('button');
+  for (const [scope, id] of Object.entries({ unsupported: 'S11', unclear: 'S02',
+    falseRefusal: 'S03', answeredWithoutEvidence: 'S11' })) {
+    await select.selectOption(scope);
+    await page.locator('.case-heading strong', { hasText: id }).waitFor();
+    assert.equal(await results.count(), 1);
+    assert.equal(await results.getAttribute('aria-current'), 'step');
+  }
+  assert.deepEqual(await ratios(), ['0.0%0 / 1', '50.0%1 / 2', '50.0%1 / 2']);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  if (process.env.BROWSER_SCREENS) await page.screenshot({ path: 'output/playwright/review-followup-phone.png' });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await page.setViewportSize({ width: 1280, height: 840 });
+  if (process.env.BROWSER_SCREENS) await page.screenshot({ path: 'output/playwright/review-followup.png' });
+  await claim.fill('改为草稿后不再列入问题');
+  assert.equal(await results.count(), 0);
+  await button(page, '当前题不在列表，清除筛选').click();
+  assert.equal(await results.count(), 16);
+  await button(page, '放弃本题草稿').click();
+  const next = page.waitForEvent('download');
+  await download.click();
+  const edited = join(dir, 'edited.json');
+  await (await next).saveAs(edited);
+  const { overall: summary } = JSON.parse(evaluate('--answers-in', packet, '--review-in', edited));
+  assert.deepEqual([summary.reviewed, summary.supported, summary.correctRefusal, summary.falseRefusal], [4,0,.5,.5]);
+  assert.deepEqual(summary.followUp.answeredWithoutEvidence, ['S11']);
 });

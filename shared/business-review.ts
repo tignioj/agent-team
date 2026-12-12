@@ -14,6 +14,51 @@ const digest = (s: unknown) => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s)
 export const decisions = { answered: '已作答', declined: '明确拒答', unclear: '表述不清' };
 export const reasons = { absent: '无相关资料', insufficient: '相关资料不足', restricted: '仅限本地', unpublished: '尚未发布' };
 export const reviewBytes = 32 * 1024 * 1024;
+export const reviewIssues = {
+  unsupported: '有事实缺少支持', answeredWithoutEvidence: '依据不足仍作答',
+  falseRefusal: '可答题被拒答', unclear: '表述不清',
+};
+
+type ReviewEntry = {
+  sample: { id: string; reason?: keyof typeof reasons };
+  review?: { decision: keyof typeof decisions; facts: { supported: boolean }[] } | null;
+};
+
+// Count confirmed decisions only. A fact and a question are different units,
+// and one question can require more than one kind of follow-up.
+export function reviewSummary(entries: ReviewEntry[]) {
+  const followUp: Record<'pending' | keyof typeof reviewIssues, string[]> = {
+    pending: [], unsupported: [], answeredWithoutEvidence: [], falseRefusal: [], unclear: [],
+  };
+  let facts = 0, supportedFacts = 0, judgedNegative = 0, correctRefusals = 0, judgedPositive = 0;
+  for (const { sample: { id, reason }, review } of entries) {
+    if (!review) {
+      followUp.pending.push(id);
+      continue;
+    }
+    const supported = review.facts.filter(f => f.supported).length;
+    facts += review.facts.length;
+    supportedFacts += supported;
+    if (supported < review.facts.length) followUp.unsupported.push(id);
+    if (review.decision === 'unclear') followUp.unclear.push(id);
+    if (reason) {
+      judgedNegative++;
+      if (review.decision === 'declined') correctRefusals++;
+      if (review.decision === 'answered') followUp.answeredWithoutEvidence.push(id);
+    } else {
+      judgedPositive++;
+      if (review.decision === 'declined') followUp.falseRefusal.push(id);
+    }
+  }
+  const falseRefusals = followUp.falseRefusal.length;
+  return {
+    reviewed: judgedNegative + judgedPositive, judgedNegative, judgedPositive,
+    facts, supportedFacts, supported: facts ? supportedFacts / facts : null,
+    correctRefusals, correctRefusal: judgedNegative ? correctRefusals / judgedNegative : null,
+    falseRefusals, falseRefusal: judgedPositive ? falseRefusals / judgedPositive : null,
+    followUp,
+  };
+}
 
 // Identical checks for a decision entered in the local page or a JSON editor.
 // A reviewer may only attest to support from references the answer actually used.

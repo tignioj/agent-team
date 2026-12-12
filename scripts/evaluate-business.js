@@ -4,7 +4,7 @@ import { evaluate } from '../test/evaluation/exercise.js';
 import { answerPacket, withAnswers } from '../test/evaluation/answers.js';
 import { applyReviews, reviewSheet, summarize } from '../test/evaluation/score.js';
 import { parseAliases } from '../shared/search-aliases.ts';
-import { reviewBytes } from '../shared/business-review.ts';
+import { reviewBytes, reviewIssues } from '../shared/business-review.ts';
 
 async function json(path, maxKiB) {
   const file = await open(path, 'r');
@@ -114,9 +114,7 @@ function display({ mode, version, published, team, overall, groups, calls, compa
   reviewLine('', overall);
   if (overall.reviewed) {
     for (const [key, stats] of Object.entries(groups)) reviewLine(labels[key], stats);
-    const issues = { unsupported: '有事实缺少支持', answeredWithoutEvidence: '依据不足仍作答',
-      falseRefusal: '可答题被拒答', unclear: '表述不清' };
-    for (const [key, label] of Object.entries(issues)) {
+    for (const [key, label] of Object.entries(reviewIssues)) {
       if (overall.followUp[key].length) console.log(label + ' · ' + overall.followUp[key].join('、'));
     }
   }

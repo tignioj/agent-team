@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BookOpenCheck, Check, Download, FileJson, LockKeyhole, Search } from 'lucide-react';
-import { decisions, reviewBytes, sheetError } from '../../shared/business-review.ts';
+import { decisions, reviewBytes, reviewIssues, reviewSummary, sheetError } from '../../shared/business-review.ts';
 import Entry from './Entry.jsx';
 
 function useGuard(changed) {
@@ -15,6 +15,24 @@ function useGuard(changed) {
 
 function Header({ children }) {
   return <header><div className="row"><BookOpenCheck /><h1>回答复核</h1></div>{children}</header>;
+}
+
+function ReviewStats({ stats }) {
+  const rows = [
+    ['事实支持率', stats.supported, stats.supportedFacts, stats.facts],
+    ['正确拒答率', stats.correctRefusal, stats.correctRefusals, stats.judgedNegative],
+    ['误拒答率', stats.falseRefusal, stats.falseRefusals, stats.judgedPositive],
+  ];
+  return <details className="stats">
+    <summary>复核统计</summary>
+    <dl>
+      {rows.map(([label, value, count, total]) => <div key={label}>
+        <dt>{label}</dt><dd>{total ? <><strong>{(100 * value).toFixed(1)}%</strong>
+          <small>{count} / {total}</small></> : '—'}</dd>
+      </div>)}
+    </dl>
+    <small>按全表已确认的事实、不可答题和可答题分别计算。草稿暂不计入。</small>
+  </details>;
 }
 
 function Board({ initial, close }) {
@@ -34,7 +52,9 @@ function Board({ initial, close }) {
     if (nav.scrollWidth > nav.clientWidth) nav.scrollLeft = current.offsetLeft - nav.offsetLeft - 16;
     else current.scrollIntoView({ block: 'nearest' });
   }, [index]);
-  const reviewed = entries.filter((entry, i) => entry.review && !drafts.has(i)).length;
+  const stats = useMemo(() => reviewSummary(entries.map((entry, i) =>
+    drafts.has(i) ? { sample: entry.sample, review: null } : entry)), [entries, drafts]);
+  const { reviewed, followUp } = stats;
   function update(value) {
     const next = new Map(drafts);
     if (value) next.set(index, value);
@@ -42,11 +62,18 @@ function Board({ initial, close }) {
     setDrafts(next);
     setNotice('');
   }
-  function matches({ sample, review }, i) {
-    if (filter === 'draft' && !drafts.has(i)) return false;
-    if (filter === 'pending' && review && !drafts.has(i)) return false;
-    if (filter === 'done' && (!review || drafts.has(i))) return false;
+  function matches({ sample, review }, i, scope = filter) {
+    if (scope === 'draft' && !drafts.has(i)) return false;
+    if (scope === 'done' && (!review || drafts.has(i))) return false;
+    if (followUp[scope] && !followUp[scope].includes(sample.id)) return false;
     return (sample.id + ' ' + sample.q).toLowerCase().includes(q.trim().toLowerCase());
+  }
+  function changeFilter(scope) {
+    setFilter(scope);
+    setNotice('');
+    if (matches(active, index, scope)) return;
+    const first = entries.findIndex((entry, i) => matches(entry, i, scope));
+    if (first >= 0) setIndex(first);
   }
   function mark(review) {
     const result = entries.slice();
@@ -89,12 +116,20 @@ function Board({ initial, close }) {
         <div className="filters">
           <label className="search"><Search /><input type="search" aria-label="搜索题号或问题" placeholder="搜索题号或问题"
             value={q} onChange={e => setQ(e.target.value)} /></label>
-          <select aria-label="复核状态" value={filter} onChange={e => setFilter(e.target.value)}>
+          <select aria-label="复核状态" value={filter} onChange={e => changeFilter(e.target.value)}>
             <option value="all">全部题目 · {entries.length}</option>
             <option value="pending">待复核 · {entries.length - reviewed}</option>
             <option value="draft">草稿 · {drafts.size}</option>
             <option value="done">已确认 · {reviewed}</option>
+            <optgroup label="需跟进的判定">
+              {Object.entries(reviewIssues).map(([key, label]) =>
+                <option key={key} value={key}>{label} · {followUp[key].length}</option>)}
+            </optgroup>
           </select>
+          <ReviewStats stats={stats} />
+          {!visible.includes(index) && <button className="quiet" onClick={() => { setQ(''); setFilter('all'); }}>
+            当前题不在列表，清除筛选
+          </button>}
         </div>
         <nav>
           {!visible.length && <p className="muted">没有符合条件的题目</p>}
