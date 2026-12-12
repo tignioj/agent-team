@@ -76,8 +76,15 @@ try {
   measure('工作台首页', () => assert.equal(board({}).updates.items.length, 0));
   const run = (q, mode = 'hybrid') => search({ user: actor, params: { id: 'kb' }, method: 'GET', query: { ...path, q, mode } });
   measure('精确匹配', () => assert.equal(run('保修期', 'exact').results[0].id, 'doc-0'));
+  measure('短中文组合检索', () => assert.equal(run('保修期').results[0].id, 'doc-0'));
   measure('组合检索', () => assert.equal(run('家用产品保修期多久').results[0].id, 'doc-0'));
+  measure('高频短语', () => {
+    const hits = run('服务时间');
+    assert.equal(hits.truncated, true);
+    assert.ok(hits.results.length && hits.results.every(hit => hit.match === '服务时间'));
+  });
   measure('错误码查询', () => assert.equal(run('错误码 E-502').results[0].id, 'doc-0'));
+  measure('短型号无命中', () => assert.equal(run('型号 A7 保修期').results.length, 0));
   measure('无命中查询', () => assert.equal(run('差旅报销标准').results.length, 0));
 } finally {
   db.close();

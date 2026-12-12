@@ -185,34 +185,51 @@ export function search(req) {
   const mode = req.query.mode ?? 'exact';
   if (!['exact', 'hybrid'].includes(mode)) fail(400, '检索方式无效');
   const terms = mode === 'hybrid' ? queryTerms(q) : [];
-  // FTS5 can prefilter mandatory, long identifiers. Short Chinese bigrams
-  // don't need ASCII folding or an extra copy of every candidate body.
-  const bindings = { ...params, q, minimum: terms.length ? minMatches(terms.length) : 1 };
+  const minimum = minMatches(terms.length);
+  const bindings = { ...params, q, minimum };
   const codes = terms.length ? identifiers(q) : [];
   if (codes.length) bindings.codes = codes.join(' ');
   const phrases = (terms.length ? codes : [q]).filter(word => Array.from(word).length >= 3);
   if (phrases.length) bindings.phrase = phrases.map(word => '"' + word.replaceAll('"', '""') + '"').join(' AND ');
-  const coverage = terms.map((term, i) => {
-    bindings['word' + i] = term;
+
+  // A literal Han bigram has no glob metacharacters. Test membership without
+  // computing its character position. Keep ASCII folding and punctuation
+  // literal for identifiers, including underscores.
+  const tests = terms.map((term, i) => {
+    const word = 'word' + i;
+    if (/^\p{Script=Han}{2}$/u.test(term)) {
+      bindings[word] = '*' + term + '*';
+      return '(c.body GLOB $' + word + ')';
+    }
+    bindings[word] = term;
     const text = /[a-z]/.test(term) ? 'lower(c.body)' : 'c.body';
-    return '(instr(' + text + ',$word' + i + ')>0)';
-  }).join('+') || '0';
+    return '(instr(' + text + ',$' + word + ')>0)';
+  });
+  const requireAll = minimum === terms.length;
+  const coverage = requireAll ? String(minimum) : tests.join('+');
   const position = /[a-zA-Z]/.test(q) ? 'instr(lower(c.body),lower($q))' : 'instr(c.body,$q)';
-  // Apply the same minimum term coverage as the ranker before limiting to
-  // 512 chunks. A common word alone must not crowd out a useful late hit.
-  const rows = db.prepare(`WITH pool AS MATERIALIZED (
-    SELECT d.id AS doc, c.id AS cid, c.ordinal AS chunk, ${position} AS pos, ${coverage} AS coverage
-      ${codes.length ? ',matched_code_edges($codes,c.body,c.offset,b.body,b.offset,a.body,a.offset) AS edges' : ''}
+  // Every generated term is a literal substring of the folded query. An
+  // exact hit therefore always passes this coverage gate. For one or two
+  // terms use AND directly, so SQLite can stop at the first miss. Only
+  // materialize the per-chunk sum when it would otherwise be repeated.
+  const rows = db.prepare(`WITH pool AS ${requireAll ? '' : 'MATERIALIZED'} (
+    SELECT d.id AS doc, c.id AS cid, c.ordinal AS chunk, ${coverage} AS coverage
     FROM document_versions d JOIN document_chunks c ON c.version_id=d.id
-      ${codes.length ? `LEFT JOIN document_chunks b ON b.version_id=d.id AND b.ordinal=c.ordinal-1
-        LEFT JOIN document_chunks a ON a.version_id=d.id AND a.ordinal=c.ordinal+1` : ''}
     WHERE ${visible} AND d.status='ready'
       ${phrases.length ? 'AND c.id IN (SELECT rowid FROM document_search WHERE document_search MATCH $phrase)' : ''}
+      ${requireAll && tests.length ? 'AND ' + tests.join(' AND ') : ''}
+  ), positions AS MATERIALIZED (
+    SELECT p.*, ${position} AS pos
+      ${codes.length ? ',matched_code_edges($codes,c.body,c.offset,b.body,b.offset,a.body,a.offset) AS edges' : ''}
+    FROM pool p JOIN document_chunks c ON c.id=p.cid
+      ${codes.length ? `LEFT JOIN document_chunks b ON b.version_id=c.version_id AND b.ordinal=c.ordinal-1
+        LEFT JOIN document_chunks a ON a.version_id=c.version_id AND a.ordinal=c.ordinal+1` : ''}
+    WHERE p.coverage>=$minimum
   ), matches AS (
     SELECT p.*,d.document_id AS id,d.name,d.revision,d.valid_from,
       row_number() OVER (PARTITION BY p.doc ORDER BY p.pos=0,p.coverage DESC,p.pos,p.chunk) AS sequence
-    FROM pool p JOIN document_versions d ON d.id=p.doc
-    WHERE (p.pos>0 OR p.coverage>=$minimum) ${codes.length ? 'AND p.edges IS NOT NULL' : ''}
+    FROM positions p JOIN document_versions d ON d.id=p.doc
+    WHERE (p.pos>0 OR $minimum>0) ${codes.length ? 'AND p.edges IS NOT NULL' : ''}
   )
   SELECT m.id,m.name,m.revision,m.valid_from,m.chunk,c.offset,c.body ${codes.length ? ',m.edges' : ''} FROM matches m
     JOIN document_chunks c ON c.id=m.cid

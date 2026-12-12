@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setup } from './helpers.js';
 import { citationNumbers, inspectCitations, markdown } from '../shared/evidence.ts';
+import { queryTerms } from '../server/retrieval.ts';
 
 const { processNextIndex } = await import('../server/indexing.js');
 
@@ -49,6 +50,23 @@ test('中文检索评测覆盖问题、英文标识、干扰文档、跨片段�
   assert.equal((await search('离线升级包', 'exact')).length, 1);
   assert.equal(new Set((await search('电话咨询')).slice(0, 2).map(r => r.name)).size, 2);
   assert.deepEqual(await search('产品的保修期是多久', 'exact'), []);
+});
+
+test('组合检索先筛选必要词，保留分散的词和扩展汉字，标点不当作通配符', async t => {
+  const { add, search } = await knowledge(t, 'literal');
+  await add('条款.md', '保修范围广，修期单列。𠀀学 USB_C。标点 ?*[]');
+  await add('干扰.md', '保修承诺。𠀀文 USBxC。标点 [ ]');
+  while (processNextIndex()) {}
+  for (const query of ['保修期', '𠀀学', 'usb_c', '𠀀学 USB_C', '?*[]', '*']) {
+    const hits = await search(query);
+    assert.deepEqual(hits.map(hit => hit.name), ['条款.md'], query);
+  }
+  assert.deepEqual(await search('保修期', 'exact'), []);
+  assert.deepEqual(await search('保修范围 ?*[]', 'exact'), []);
+  for (const q of ['请问保修期有几个月', '𠀀学 USB_C', '型号 E-502 1.2', 'A7 维修怎么报修', 'X.4% 2026-12']) {
+    const folded = q.replace(/[A-Z]/g, c => c.toLowerCase());
+    for (const term of queryTerms(q)) assert.ok(folded.includes(term), q + ' / ' + term);
+  }
 });
 
 test('组合检索区分型号、近似错误码和点分版本号，无证据时 Agent 不生成产物', async t => {
