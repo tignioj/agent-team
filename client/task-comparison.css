@@ -1,0 +1,17 @@
+.pilot { min-width: 0; }
+.pilot h3 { margin-bottom: 6px; }
+.pilot-filters { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 2fr); gap: 12px; }
+.pilot-filters .field, .pilot-filters select { min-width: 0; max-width: 100%; }
+.pilot-table { table-layout: fixed; font-variant-numeric: tabular-nums; white-space: normal; }
+.pilot-table :is(td, th) { text-align: right; vertical-align: middle; font-size: 13px; padding: 8px 10px; }
+.pilot-table th:first-child { text-align: left; width: 30%; }
+.pilot-table tbody th { font-weight: 500; background: transparent; color: var(--muted); }
+.pilot-table .group > * { border-top: 1px solid #c1d8ce; }
+.pilot-table strong { font-size: 15px; color: var(--accent); }
+.pilot ul { padding-left: 18px; color: var(--muted); line-height: 1.65; }
+@media (max-width: 540px) {
+  .pilot-table :is(td, th) { font-size: 12px; padding: 8px 3px; }
+  .pilot-filters { gap: 7px; }
+  .pilot-filters select { font-size: 13px; }
+  .pilot-table strong { font-size: 13px; }
+}

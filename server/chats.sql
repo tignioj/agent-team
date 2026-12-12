@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS chat_tasks (
   space_id TEXT NOT NULL,
   chat_id TEXT NOT NULL,
   title TEXT NOT NULL,
+  pilot TEXT NOT NULL DEFAULT '',
   creator_id TEXT NOT NULL,
   assignee_id TEXT NOT NULL,
   reviewer_id TEXT,

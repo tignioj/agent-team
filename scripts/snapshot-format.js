@@ -46,7 +46,8 @@ export function snapshotFormat(db) {
   if (columns('resources').has('deleted_at') || columns('resource_versions').has('name')) last = Math.max(last, 0);
   if (columns('members').has('agent_access')) last = Math.max(last, 1);
   if (columns('data_connections').has('policy_version')) last = Math.max(last, 4);
-  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='chat_task_failure_history'").get()) {
+  if (columns('chat_tasks').has('pilot') ||
+      db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='chat_task_failure_history'").get()) {
     last = Math.max(last, 5);
   }
   if (groups.slice(0, last + 1).flat().some(name => !valid(name)) ||
@@ -60,5 +61,6 @@ export function snapshotFormat(db) {
     }
   }
   return { indexed: last >= 0, legacy: last < groups.length - 1 ||
-    !columns('data_connections').has('policy_version') || !columns('agent_runs').has('binding_trial') };
+    !columns('data_connections').has('policy_version') || !columns('agent_runs').has('binding_trial') ||
+    !columns('chat_tasks').has('pilot') };
 }

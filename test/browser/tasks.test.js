@@ -73,6 +73,7 @@ test('两位成员从引用群消息到 Agent 执行、人工验收、发布，�
   await owner.getByText('由售后核实', { exact: true }).waitFor();
   await button(owner, '转任务').first().click();
   await dialog.getByLabel('任务标题').fill('保修条款核验');
+  await dialog.getByLabel('试点标签（可选）').fill('保修核查');
   await button(dialog, '添加 Agent 步骤').click();
   await dialog.getByLabel('检索关键词').fill('保修期');
   await dialog.getByLabel('步骤说明').fill('提取保修规定');
@@ -84,6 +85,7 @@ test('两位成员从引用群消息到 Agent 执行、人工验收、发布，�
   await button(admin, '群任务 · 1').click();
   const board = admin.getByRole('dialog');
   await board.getByText('保修条款核验').click();
+  await board.getByText('试点标签 · 保修核查').waitFor();
   await button(board, '运行第 1 步').click();
   await button(board, '执行本步骤').click();
   await board.getByText('待验收', { exact: true }).waitFor();
@@ -194,4 +196,58 @@ test('工作台执行失败后刷新版本并重新确认，服务已成功但�
   assert.equal(calls.length, 2);
   assert.equal(room.tasks[0].status, 'review');
   assert.equal(room.messages.length, 2);
+});
+
+test('管理者按试点标签对比三种流程，费用只按本页输入和已报告用量估计', { timeout: 30000 }, async t => {
+  const { owner, admin, a, b, root, post, api, local, kb, base } =
+    await modelWorkspace(t, () => '已按保修规定核实 [1]');
+  const agent = await post(owner, '/resources', { ...local, name: '条款提取', content: '', kind: 'agent',
+    agent: { engine: 'model', sources: [{ id: kb.id, version: 2 }] } });
+  const chat = await post(owner, root + '/chats', { name: '政策核实', member_ids: [a.id], agent_ids: [agent.id] });
+  const path = root + '/chats/' + chat.id;
+  const message = await post(owner, path + '/messages', { content: '对照三种处理方式' });
+  const step = { agent_id: agent.id, version: 1, q: '保修', task: '核实条款' };
+  for (const n of [0,1,2,3]) {
+    const task = await post(owner, path + '/tasks', { title: '保修任务 ' + n, chat_version: 1, source_id: message.id,
+      pilot: n === 3 ? '例外' : '保修核实', assignee_id: a.id, reviewer_id: b.id, steps: Array(n).fill(step) });
+    if (n === 3) continue;
+    const url = path + '/tasks/' + task.id;
+    let version = task.version;
+    if (!n) {
+      await api(admin, 'PUT', url, { version: version++, action: 'submit', content: '人工结论' });
+      await api(owner, 'PUT', url, { version: version++, action: 'return', note: '核对原件' });
+      await api(admin, 'PUT', url, { version: version++, action: 'submit', content: '已复核原件' });
+    }
+    for (let i = 0; i < n; i++) version = (await post(admin, url + '/run', { version, confirm_model: true })).version;
+    await api(owner, 'PUT', url, { version, action: 'approve' });
+  }
+  await owner.goto(base);
+  await button(owner, '群聊').click();
+  await button(owner, '群任务 · 1').click();
+  const d = owner.getByRole('dialog');
+  await button(d, '试点对比').click();
+  const table = d.getByRole('table', { name: '试点指标对比' });
+  const cells = text => table.getByRole('row').filter({ hasText: text }).locator('td').allTextContents();
+  await table.waitFor();
+  assert.deepEqual(await cells('创建任务'), ['1','1','2']);
+  await d.getByLabel('试点标签').selectOption('保修核实');
+  assert.deepEqual(await cells('创建任务'), ['1','1','1']);
+  assert.deepEqual(await cells('首轮通过率'), ['0%','100%','100%']);
+  assert.deepEqual(await cells('模型请求'), ['0','1','2']);
+  assert.deepEqual(await cells('已报 Token'), ['0','33','66']);
+  await d.getByLabel(/每百万 Token/).fill('100');
+  assert.deepEqual(await cells('估算模型费用'), ['0','0.0033','0.0066']);
+  if (process.env.BROWSER_SCREENS) await owner.screenshot({ path: 'output/playwright/compare-pilot.png' });
+  await owner.setViewportSize({ width: 390, height: 844 });
+  await table.scrollIntoViewIfNeeded();
+  assert.ok(await d.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  if (process.env.BROWSER_SCREENS) await owner.screenshot({ path: 'output/playwright/compare-pilot-mobile.png' });
+  await button(d, '返回群任务').click();
+  await button(d, '试点对比').click();
+  assert.equal(await d.getByLabel(/每百万 Token/).inputValue(), '');
+  await admin.goto(base);
+  await button(admin, '群聊').click();
+  await button(admin, '群任务 · 1').click();
+  await admin.getByRole('dialog').getByText('保修任务 3').waitFor();
+  assert.equal(await button(admin, '试点对比').count(), 0);
 });

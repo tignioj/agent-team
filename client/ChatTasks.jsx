@@ -3,6 +3,7 @@ import { Check, ChevronLeft, Play, Plus, X } from 'lucide-react';
 import { api, Confirm, Form, Modal } from './ui.jsx';
 import { Citations, CitedReport } from './Citations.jsx';
 import TaskHistory, { failures } from './TaskHistory.jsx';
+import TaskComparison from './TaskComparison.jsx';
 
 const statuses = { open: '待处理', active: '进行中', running: '执行中', review: '待验收', done: '已完成', cancelled: '已取消' };
 const preset = ['拆解原消息中的问题，列出需要核实的要点', '检索相关资料，提取可核验的依据', '对照上一步结果分析差异，标明不确定项', '综合原问题和上一步结果，编写带来源的报告'];
@@ -104,6 +105,11 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source, faile
     {action === 'create' && <>
       <blockquote className="chat-quote">{source.content.slice(0, 300)}</blockquote>
       <label className="field">任务标题<input maxLength={100} name="title" required autoFocus /></label>
+      <label className="field">试点标签（可选）<input maxLength={32} name="pilot" list="task-pilot-labels"
+        placeholder="如「保修核实」，同类任务填写相同标签" /></label>
+      <datalist id="task-pilot-labels">
+        {[...new Set(room.tasks.map(t => t.pilot).filter(Boolean))].map(label => <option key={label} value={label} />)}
+      </datalist>
     </>}
     {['create', 'assign', 'replan'].includes(action) && <People room={room} me={me} task={task} />}
     {['create', 'replan'].includes(action) && <Plan room={room} task={task} />}
@@ -179,6 +185,7 @@ function TaskDetail({ task, path, spaceId, act, openArtifact }) {
 export default function ChatTasks({ room, path, spaceId, messageId, me, close, refresh, openArtifact, taskId, back, backLabel }) {
   const [selected, setSelected] = useState(taskId ?? '');
   const [withdraw, setWithdraw] = useState(null);
+  const [comparison, setComparison] = useState(false);
   const [action, setAction] = useState(messageId ? 'create' : '');
   const [attempt, setAttempt] = useState(null);
   useEffect(() => {
@@ -197,8 +204,15 @@ export default function ChatTasks({ room, path, spaceId, messageId, me, close, r
     refresh();
   }
   const title = back ? '群任务 · ' + room.name : action === 'create' ? '消息转任务' : '群任务';
+  if (room.can_manage && comparison) return <Modal title={room.name + ' · 群任务'} wide onClose={close}>
+    <div className="task-board"><TaskComparison {...{ room, path }} close={() => setComparison(false)} /></div>
+  </Modal>;
   return <Modal title={title} wide onClose={close}>
     <div className="task-board stack">
+      {room.can_manage && !selected && !action && <div className="row between">
+        <strong>本群任务</strong>
+        <button className="btn small" onClick={() => setComparison(true)}>试点对比</button>
+      </div>}
       {selected && <div className="row between"><button className="text-btn" onClick={list}>
         <ChevronLeft size={16} />{back ? backLabel : '全部任务'}</button>
         {task && !task.restricted && <span className="badge">{statuses[task.status]}</span>}</div>}
@@ -207,6 +221,7 @@ export default function ChatTasks({ room, path, spaceId, messageId, me, close, r
       </> : <>
         {task && <>
           <h3>{task.title}</h3>
+          {task.pilot && <small className="muted">试点标签 · {task.pilot}</small>}
           <p className="muted">负责人 · {member(room, task.assignee_id)}　验收人 · {member(room, task.reviewer_id)}</p>
           {task.assignment_issue && <p role="alert" className="error">{task.assignment_issue}</p>}
         </>}

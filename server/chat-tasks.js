@@ -10,6 +10,7 @@ import { createArtifact } from './artifacts.js';
 import { indexStatus } from './document-access.js';
 import { indexWarning } from '../shared/evidence.ts';
 import { taskEvent, taskHistory } from './task-history.js';
+import { taskComparison } from './task-comparison.js';
 
 function assignee(req, key) {
   if (!members(req.params.spaceId, req.params.chatId).some(m => m.id === key && m.role !== 'viewer')) {
@@ -47,12 +48,14 @@ function create(req) {
   if (!reviewer || assigned === reviewer) fail(400, '请选择另一位非访客成员验收');
   const steps = stepsFor(req, body.steps ?? []);
   const title = requiredText(body.title, '任务标题', 100);
+  const pilot = body.pilot === undefined || body.pilot === '' ? '' : requiredText(body.pilot, '试点标签', 32).normalize('NFC');
+  if (/[\r\n\t]/.test(pilot)) fail(400, '试点标签请使用单行文字');
   deliveryFor(req).ensure({ assignee_id: assigned, reviewer_id: reviewer, step: 0,
     source_id: body.source_id, latest_id: body.source_id }, steps);
   const open = db.prepare("SELECT count(*) n FROM chat_tasks WHERE chat_id=? AND status NOT IN ('done','cancelled')").get(chat.id).n;
   if (open >= 50) fail(409, '请先处理已有的 50 个待办任务');
-  db.prepare(`INSERT INTO chat_tasks (id,tenant_id,space_id,chat_id,title,creator_id,assignee_id,reviewer_id,steps,source_id,latest_id)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(key, user.tenant_id, path.space_id, chat.id, title, user.id, assigned, reviewer,
+  db.prepare(`INSERT INTO chat_tasks (id,tenant_id,space_id,chat_id,title,pilot,creator_id,assignee_id,reviewer_id,steps,source_id,latest_id)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(key, user.tenant_id, path.space_id, chat.id, title, pilot, user.id, assigned, reviewer,
     JSON.stringify(steps), body.source_id, body.source_id);
   taskEvent(req, key, 'create');
   return { id: key, version: 1 };
@@ -93,6 +96,7 @@ export function taskList(req, chat, agents, reader) {
     const output = task.artifact_id && visibleResources(req.user, space(req), task.artifact_id)?.[0];
     return { id, status, step, title, creator_id, assignee_id, reviewer_id, note, version, updated_at, steps,
       ...access, ...(problem && { assignment_issue: problem }),
+      ...(task.pilot && { pilot: task.pilot }),
       ...(task.retry_reason && { retry_reason: task.retry_reason }),
       source: { id: source.id, content: source.content.slice(0, 280).toWellFormed() },
       result: latest.id === source.id ? null : { ...latest, content: latest.content.slice(0, 4000).toWellFormed(), truncated: latest.content.length > 4000 },
@@ -251,6 +255,7 @@ async function advance(req, res) {
 export function registerTasks(app, root) {
   const path = root + '/:chatId/tasks';
   app.post(path, route(create));
+  app.get(path + '/comparison', route(taskComparison));
   app.get(path + '/:taskId/history', route(taskHistory));
   app.put(path + '/:taskId', route(update));
   app.get(path + '/:taskId/result', route(req => {

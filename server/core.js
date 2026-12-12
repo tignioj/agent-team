@@ -46,6 +46,7 @@ export function initialize() {
     db.exec("CREATE UNIQUE INDEX IF NOT EXISTS pending_conversation ON agent_runs(conversation_id) WHERE status='running' AND conversation_id IS NOT NULL");
     addColumn('artifact_citations', 'cited', 'INTEGER CHECK(cited IN (0,1))');
     addColumn('chat_messages', 'reply_to', 'INTEGER REFERENCES chat_messages(id)');
+    addColumn('chat_tasks', 'pilot', "TEXT NOT NULL DEFAULT ''");
     addColumn('chat_messages', 'lineage', "TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(lineage))");
     addColumn('agent_runs', 'use_sandbox', 'INTEGER NOT NULL DEFAULT 0 CHECK(use_sandbox IN (0,1))');
     addColumn('agent_runs', 'binding_trial', 'INTEGER NOT NULL DEFAULT 0 CHECK(binding_trial IN (0,1))');
