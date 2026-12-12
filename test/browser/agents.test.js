@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fixture, button } from './fixture.js';
+import { fixture, button, focus } from './fixture.js';
+import { modelWorkspace } from './model.js';
 
 test('个人会话仅主动保存，附件可查，恢复历史、沿用关键词和撤权清除', { timeout: 35000 }, async t => {
   const { owner, admin, post, local, api, kb, a } = await fixture(t);
@@ -67,4 +68,147 @@ test('临时预览在仅撤销原文时也会关闭，离开 Agent 后可清理�
   await button(admin, '删除 我的演练').click();
   await button(admin, '确认删除').click();
   await admin.getByText('暂无个人记录').waitFor();
+});
+
+test('前台对话复核记忆版本，旧轮次和打开的引文一起隐藏，未修改时无需传输正文', { timeout: 30000 }, async t => {
+  const { owner, admin, api, post, root, local, kb } = await fixture(t);
+  const agent = await post(owner, '/resources', { ...local, kind: 'agent', name: '客服助手', content: '',
+    agent: { sources: [{ id: kb.id, version: 2 }], outputs: [] } });
+  const path = '/resources/' + agent.id;
+  const notes = root + '/agent-memories';
+  const note = await post(owner, notes, { scope: 'space', title: '约定', content: '保修期每月上门' });
+  const thread = await post(admin, path + '/conversations', { ...local, version: 1, title: '跟进记录' });
+  const run = (conversation, extra) => post(admin, path + '/runs',
+    { ...local, version: 1, q: '保修期', conversation, ...extra });
+  const first = await run(thread, { memory_refs: [note] });
+  await run(first.conversation);
+  await admin.clock.install();
+  await admin.goto('/');
+  await button(admin, '查看 客服助手').click();
+  await admin.getByLabel('选择个人对话').selectOption(thread.id);
+  await admin.getByText('第 2 轮 · 保修期').waitFor();
+  await admin.locator('.turn summary').first().click();
+  await admin.getByText('保修期每月上门', { exact: true }).waitFor();
+  const keywords = admin.getByLabel('检索关键词');
+  await keywords.fill('下一个问题');
+  await button(admin.locator('.turn').first(), '定位原文').click();
+  const modal = admin.getByRole('dialog');
+  await modal.locator('mark').waitFor();
+  const tick = async () => {
+    const response = admin.waitForResponse(r => r.url().includes('/conversations/' + thread.id + '?'));
+    await admin.clock.fastForward(31000);
+    return response;
+  };
+  const cached = await tick();
+  assert.equal(cached.status(), 304);
+  assert.ok(await cached.request().headerValue('if-none-match'));
+  await api(owner, 'DELETE', notes + '/' + note.id, { version: 1 });
+  const hidden = await tick();
+  assert.equal(hidden.status(), 200);
+  assert.doesNotMatch(await hidden.text(), /每月上门|保修期|两年/);
+  await modal.waitFor({ state: 'detached' });
+  await admin.getByText(/第 2 轮因资料或记忆权限变化已隐藏/).waitFor();
+  assert.equal(await admin.locator('.turn').count(), 0);
+  assert.equal(await keywords.inputValue(), '下一个问题');
+  assert.ok(await button(admin.locator('form.agent-run'), '运行 Agent').isDisabled());
+});
+
+test('模型确认随附件、对话和记忆范围变化而重置，记忆失效后明确重选才能继续', { timeout: 30000 }, async t => {
+  const { owner, admin, api, post, root, local, kb, calls, base } = await modelWorkspace(t, () => '保修两年 [1]');
+  const agent = await post(owner, '/resources', { ...local, kind: 'agent', name: '售后答疑', content: '',
+    agent: { engine: 'model', sources: [{ id: kb.id, version: 2 }], outputs: [] } });
+  const path = '/resources/' + agent.id + '/conversations';
+  const thread = await post(admin, path, { ...local, title: '私有记录', version: 1 });
+  const notes = root + '/agent-memories';
+  const note = await post(owner, notes, { scope: 'space', title: '旧版说明', content: '保修旧内容' });
+  await admin.goto(base);
+  await button(admin, '查看 售后答疑').click();
+  const form = admin.locator('form.agent-run');
+  const consent = form.getByLabel(/允许将本次任务/);
+  const task = form.getByLabel('任务说明');
+  const run = button(form, '运行 Agent');
+  await consent.check();
+  const file = admin.getByLabel('添加临时附件');
+  await file.setInputFiles({ name: '记录.txt', mimeType: 'text/plain', buffer: Buffer.from('保修期联络人') });
+  await admin.getByText(/记录.txt · 核对附件/).waitFor();
+  assert.ok(!await consent.isChecked());
+  await consent.check();
+  await file.setInputFiles({ name: '记录.txt', mimeType: 'text/plain', buffer: Buffer.from('已换了一份内容') });
+  await admin.locator('pre').filter({ hasText: '已换了一份内容' }).waitFor({ state: 'attached' });
+  assert.ok(!await consent.isChecked());
+  await consent.check();
+  await admin.getByLabel('选择个人对话').selectOption(thread.id);
+  await admin.getByText('此对话尚无记录。').waitFor();
+  assert.ok(!await consent.isChecked());
+  await task.fill('请核对保修');
+  await form.getByLabel(/检索关键词/).fill('保修期');
+  await consent.check();
+  await button(admin, '记忆').click();
+  await admin.getByLabel(/旧版说明/).check();
+  await button(admin, '完成选择').click();
+  assert.ok(!await consent.isChecked());
+  await consent.check();
+  await api(owner, 'PUT', notes + '/' + note.id, { version: 1, title: '新版说明', content: '保修新内容' });
+  await focus(admin);
+  await admin.getByText(/所选记忆已更新或不可用/).waitFor();
+  assert.doesNotMatch(await admin.locator('body').innerText(), /旧版说明|保修旧内容/);
+  assert.ok(await run.isDisabled());
+  assert.ok(!await consent.isChecked());
+  assert.equal(await task.inputValue(), '请核对保修');
+  await button(admin, '清空选择').click();
+  assert.equal(calls.length, 0);
+  await consent.check();
+  await run.click();
+  await admin.getByText('第 1 轮 · 请核对保修').waitFor();
+  assert.equal(calls.length, 1);
+  assert.doesNotMatch(JSON.stringify(calls), /保修新内容|保修旧内容|已换了一份/);
+  await task.fill('等另一位同事确认');
+  await consent.check();
+  const nextRead = admin.waitForResponse(r => r.url().includes('/conversations/' + thread.id + '?'));
+  await focus(admin);
+  assert.equal((await nextRead).status(), 304);
+  assert.ok(await consent.isChecked());
+  await button(admin, '删除对话').click();
+  const next = await post(admin, '/resources/' + agent.id + '/runs', { ...local, version: 1, confirm_model: true,
+    q: '保修期', task: '其他窗口提问', conversation: { id: thread.id, version: 2 } });
+  await focus(admin);
+  await admin.getByText('第 2 轮 · 其他窗口提问').waitFor();
+  await button(admin.getByRole('dialog'), '删除').click();
+  await admin.getByText(/数据已更新，请刷新后重试/).waitFor();
+  await button(admin.getByRole('dialog'), '取消').click();
+  assert.ok(!await consent.isChecked());
+  assert.equal(await task.inputValue(), '等另一位同事确认');
+  const latest = await api(admin, 'GET', path + '/' + thread.id + '?' + new URLSearchParams(local));
+  assert.equal(latest.version, next.conversation.version);
+  assert.equal(latest.turns.length, 2);
+  assert.equal(calls.length, 2);
+});
+
+test('记忆编辑遇到临时中断保留草稿，原记录删除后撤下旧表单', { timeout: 24000 }, async t => {
+  const { owner, admin, root, post, api, local, kb } = await fixture(t);
+  await post(owner, '/resources', { ...local, name: '记忆编辑', content: '', kind: 'agent',
+    agent: { sources: [{ id: kb.id, version: 2 }], outputs: [] } });
+  const notes = root + '/agent-memories';
+  const note = await post(admin, notes, { scope: 'personal', title: '个人说明', content: '保修期约定' });
+  await admin.goto('/');
+  await button(admin, '查看 记忆编辑').click();
+  await button(admin, '记忆').click();
+  const modal = admin.getByRole('dialog');
+  await button(modal, '编辑').click();
+  const draft = modal.getByLabel('记忆内容');
+  await draft.fill('处理中的备注');
+  await admin.route('**/api' + notes, route => route.fulfill({ status: 503, json: { error: '暂时不可用' } }), { times: 1 });
+  await focus(admin);
+  await modal.getByText(/暂时不可用/).waitFor();
+  assert.equal(await draft.inputValue(), '处理中的备注');
+  assert.ok(await button(modal, '保存记忆').isDisabled());
+  await button(modal, '重试').click();
+  await modal.getByText(/暂时不可用/).waitFor({ state: 'detached' });
+  assert.equal(await draft.inputValue(), '处理中的备注');
+  await api(admin, 'DELETE', notes + '/' + note.id, { version: 1 });
+  await focus(admin);
+  await modal.getByText(/这条记忆已更新或无法核对/).waitFor();
+  assert.equal(await draft.count(), 0);
+  await button(modal, '返回列表').click();
+  await modal.getByText('尚未添加记忆。').waitFor();
 });

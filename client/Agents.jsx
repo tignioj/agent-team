@@ -150,6 +150,11 @@ export default function AgentConsole({ resource, context, space, history, openAr
   }
   const clear = () => { setResult(null); setError(''); setOutput('preview'); setQuestion({ q: '', task: '' }); };
   const conversation = useConversation({ resource, context, space, ready: ready && !sandbox, busy, reset: clear, reuse });
+  useLayoutEffect(() => {
+    if (sandbox) return;
+    const confirmation = form.current?.elements.namedItem('confirm');
+    if (confirmation) confirmation.checked = false;
+  }, [conversation.payload, sandbox]);
   const sharedOutput = !sandbox && !conversation.privateRun;
   const files = useSandboxFiles({ context, resource, sandbox: ready && sandbox, busy });
   useEffect(() => { if (conversation.privateRun) setOutput('preview'); }, [conversation.privateRun]);
@@ -190,7 +195,7 @@ export default function AgentConsole({ resource, context, space, history, openAr
         version: resource.version,
       } });
       if (response.session_id) setSession(response.session_id);
-      if (!sandbox) await conversation.sent();
+      if (!sandbox) conversation.sent(response.conversation);
       if (response.conversation) setQuestion({ q: '', task: '' });
       else setResult(response);
     } catch (err) {

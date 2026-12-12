@@ -5,6 +5,7 @@ import { captureInputs, readableInputs } from './evidence.js';
 import { queryTerms, rankPassages } from './retrieval.ts';
 import { chunkSize, split } from './indexing.js';
 import { readResult } from './tool-config.js';
+import { pollingView } from './revalidated-view.js';
 
 function memoryList(user, space_id) {
   const member = activeMember(user, { space_id, shared_id: null });
@@ -212,14 +213,14 @@ export function saveTurn(run, result) {
 
 export default function registerConversations(app) {
   const root = '/api/resources/:id/conversations';
-  app.get(root, route(req => listThreads(req.user, scopeFor(req))));
+  app.get(root, pollingView(req => listThreads(req.user, scopeFor(req))));
   app.post(root, route(createThread));
-  app.get(root + '/:threadId', route(req => readThread(req.user, scopeFor(req), req.params.threadId)));
+  app.get(root + '/:threadId', pollingView(req => readThread(req.user, scopeFor(req), req.params.threadId)));
   app.delete('/api/conversations/:threadId', route(removeThread));
   app.get('/api/me/agent-data', route(personalRecords));
   app.delete('/api/me/agent-memories/:memoryId', route(eraseNote));
   const memories = '/api/spaces/:spaceId/agent-memories';
-  app.get(memories, route(req => memoryList(req.user, req.params.spaceId)));
+  app.get(memories, pollingView(req => memoryList(req.user, req.params.spaceId)));
   app.post(memories, route(changeMemory));
   app.put(memories + '/:memoryId', route(changeMemory));
   app.delete(memories + '/:memoryId', route(changeMemory));
