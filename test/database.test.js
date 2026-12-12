@@ -459,3 +459,48 @@ test('个人对话的备份和恢复区分合法记忆移除、旧版记录和�
     assert.deepEqual(await readFile(file), bytes);
   }
 });
+
+test('备份识别丢失的本地限制、历史修订错位、整库删除回退与版本空洞', async t => {
+  const { owner, request, local, docs, doc, kb, db, create } = await workspace(t, 'snapshot-scopes');
+  const { path } = await instance(t);
+  const next = { name: '政策.md', content: '内部补充内容' };
+  await request(owner, 'PUT', docs + '/' + doc.id, { ...local, ...next, version: 2, scope: 'local' });
+  const other = await request(owner, 'POST', docs, { ...local, version: 3, name: '待移除.md', content: '已移除说明' });
+  await request(owner, 'DELETE', docs + '/' + other.id, { ...local, version: 4 });
+  const retired = await create('kb', '稍后整库删除');
+  await request(owner, 'DELETE', '/resources/' + retired.id, { ...local, version: 1 });
+  while (processNextIndex()) {}
+  const good = path + '.scopes';
+  await backup(db, good);
+  await cli(good, 'verify', good);
+  await cli(good, 'restore', good, good + '.restored');
+  for (const [i, [sql, target, expected]] of [
+    ['DELETE FROM document_versions WHERE revision=2 AND document_id=?', doc.id, /文档审计/],
+    ["UPDATE document_versions SET scope='shared' WHERE revision=2 AND document_id=?", doc.id, /文档审计/],
+    ['UPDATE document_versions SET valid_until=4 WHERE revision=1 AND document_id=?', doc.id, /文档修订历史/],
+    ['UPDATE document_versions SET revision=4 WHERE revision=2 AND document_id=?', doc.id, /文档修订历史/],
+    ['UPDATE document_versions SET valid_until=NULL WHERE document_id=?', other.id, /文档审计/],
+    ['UPDATE resources SET deleted_at=NULL WHERE id=?', retired.id, /知识库删除/],
+    ['DELETE FROM resource_versions WHERE resource_id=? AND version=1', kb.id, /资源版本历史/],
+  ].entries()) {
+    const bad = path + '.bad-scope-' + i;
+    await copyFile(good, bad);
+    const copy = new DatabaseSync(bad);
+    try {
+      assert.equal(copy.prepare(sql).run(target).changes, 1);
+      assert.deepEqual(copy.prepare('PRAGMA foreign_key_check').all(), []);
+      assert.equal(copy.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+      copy.exec("INSERT INTO document_search(document_search,rank) VALUES('integrity-check',1)");
+    } finally { copy.close(); }
+    const before = await readFile(bad);
+    for (const args of [['verify', bad], ['restore', bad, path]]) {
+      await assert.rejects(cli(bad, ...args), error => {
+        assert.match(error.stderr, expected);
+        assert.doesNotMatch(error.stderr, /内部补充|已移除说明|政策\.md/);
+        return true;
+      });
+    }
+    await assert.rejects(stat(path), { code: 'ENOENT' });
+    assert.deepEqual(await readFile(bad), before);
+  }
+});

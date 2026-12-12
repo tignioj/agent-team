@@ -142,7 +142,7 @@ async function main([operation, ...args]) {
     if (target) await publish(temp, target);
     console.log({ backup: '备份成功', verify: '校验通过', restore: '已恢复至新文件，启用前请复核账号、授权与外部配置' }[operation]);
     const checks = format.indexed || operation === 'restore'
-      ? 'SQLite、外键、版本正文、索引分段与全文索引' : 'SQLite、外键与版本正文（原版无全文索引）';
+      ? 'SQLite、外键、版本正文、文档历史、索引分段与全文索引' : 'SQLite、外键与版本正文（原版无全文索引）';
     console.log(checks + (format.artifacts ? '、产物来源' : '') + (format.chats ? '、群消息引用' : '') +
       (format.conversations ? '、个人对话' : '') + (format.taskPlans ? '、群任务进度' : '') +
       '校验通过' + (target ? ' · ' + target : ''));
