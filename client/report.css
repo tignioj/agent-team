@@ -1,6 +1,12 @@
 .report { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .panel > .report { padding: 18px 22px 26px; border-top: 1px solid var(--line); min-height: 220px; }
 .report-mode { display: inline-flex; gap: 3px; padding: 3px; background: #f0f4f2; border-radius: 9px; }
+.report-actions { flex-wrap: wrap; gap: 8px; }
+.report-check { font-size: 13px; color: #855017; padding: 6px 9px; border-radius: 8px; background: #fff5e2; }
+.report-check:hover, .report-check[aria-pressed=true] { background: #ffebc5; }
+.check-citations .report-gap, .check-citations tr.report-gap td { background: #fff1cf; }
+.check-citations .report-gap { box-shadow: inset 2px 0 0 #da921e; padding-left: 6px; }
+.report-hint { margin: 9px 0; }
 .report-mode button { display: flex; align-items: center; gap: 6px; padding: 6px 12px; color: var(--muted); border-radius: 7px; font-size: 13px; }
 .report-mode button:hover { color: var(--ink); }
 .report-mode button[aria-pressed=true] { background: white; color: var(--accent); box-shadow: 0 1px 3px #152f2421; font-weight: 600; }

@@ -5,7 +5,7 @@ import { readableInputs } from './evidence.js';
 import { space } from './chat-access.js';
 
 const select = `SELECT m.id, m.user_id, u.name, m.content, m.created_at, m.reply, m.use_sandbox,
-  m.inputs, m.lineage, m.reply_to, m.run_id, r.agent_id, r.agent_version FROM chat_messages m
+  m.inputs, m.lineage, m.reply_to, m.run_id, r.agent_id, r.agent_version, r.engine FROM chat_messages m
   JOIN users u ON u.id=m.user_id LEFT JOIN agent_runs r ON r.id=m.run_id WHERE m.chat_id=?`;
 
 // Only call after chatFor has authorized membership. Cache for one SQLite
@@ -29,7 +29,7 @@ export function messagesFor(req, visible) {
   const find = db.prepare(select + ' AND m.id=?');
   function read(row) {
     if (rows.has(row.id)) return rows.get(row.id);
-    const { agent_id, agent_version, inputs, lineage, reply, use_sandbox, run_id, reply_to, ...fields } = row;
+    const { agent_id, agent_version, inputs, lineage, reply, use_sandbox, run_id, reply_to, engine, ...fields } = row;
     const agent = visible.get(agent_id);
     const direct = JSON.parse(inputs);
     const { agents = [], inputs: prior = [] } = JSON.parse(lineage);
@@ -38,6 +38,7 @@ export function messagesFor(req, visible) {
     const restricted = !!(reply && !agent) || !references || !upstream || agents.some(id => !visible.has(id));
     const message = { ...fields, use_sandbox: !!use_sandbox, restricted, content: restricted ? '' : row.content,
       ...(!restricted && references.length && { references }),
+      ...(!restricted && reply && !use_sandbox && engine === 'model' && { model: true }),
       ...(!restricted && upstream.length && { upstream }),
       name: reply ? agent?.name ?? 'Agent' : row.name, agent_id: reply && agent ? agent.id : null,
       target_name: !reply && agent_id ? agent?.name ?? 'Agent' : null };

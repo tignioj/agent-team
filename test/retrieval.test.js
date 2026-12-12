@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setup } from './helpers.js';
-import { citationNumbers } from '../shared/evidence.ts';
+import { citationNumbers, inspectCitations, markdown } from '../shared/evidence.ts';
 
 const { processNextIndex } = await import('../server/indexing.js');
 
@@ -158,6 +158,23 @@ test('引用号按可见 Markdown 文本解析，拒绝越界、组合和非标�
   assert.deepEqual([...citationNumbers('**依据 [1]** [2] [1] `[99]`\n\n```\n[0]\n```', 2).numbers], [1, 2]);
   for (const invalid of ['[0]', '[-1]', '[01]', '[3]', '[1,2]']) assert.equal(citationNumbers(invalid, 2).invalid, true);
   assert.equal(citationNumbers('`[1]`', 1).numbers.size, 0);
+  for (const content of ['![海报 [1]](broken)', '~~撤回 [1]~~', '<div>[1]</div>', '\\[1]', '[1](https://example.org)']) {
+    assert.equal(citationNumbers(content, 1).numbers.size, 0, content);
+  }
+});
+
+test('正文、嵌套列表、表格逐块检查标注，标题与引用说明不算正文，不推断事实正确性', () => {
+  const tokens = markdown(['## 标题', '核实结果 **[2]**', '另一段',
+    '- 甲 [1]\n  - 子项未标\n- [x] 乙 [2]', '| 事项 | 政策 |\n|---|---|\n| 优待 | 无 |\n| 特例 | 有 [2] |',
+    '> 资料范围提示', '```\n[0]\n```'].join('\n\n'));
+  const result = inspectCitations(tokens, 2);
+  assert.deepEqual([...result.numbers], [2,1]);
+  assert.equal(result.blocks, 7);
+  assert.equal(result.gaps.size, 3);
+  assert.equal(result.invalid, false);
+  assert.ok(result.gaps.has(tokens.find(token => token.type === 'table').rows[0]));
+  assert.ok(result.gaps.has(tokens.find(token => token.text === '另一段')));
+  assert.equal(inspectCitations(null, 0).invalid, true);
 });
 
 test('自然问句中的型号与错误标签不影响精确编号，仍要求额外属性和数字约束', async t => {

@@ -92,7 +92,7 @@ function identity(spaceId, ref) {
 
 // The Markdown supplies only the displayed number. Access and targets always
 // come from the authorized, ordered references returned with this answer.
-export function CitedReport({ content, references, spaceId, children }) {
+export function CitedReport({ content, references, spaceId, children, check }) {
   const [selected, setSelected] = useState(null);
   const links = useMemo(() => references?.map(ref => ref.extra || ref.cited === false || (!ref.can_read && !ref.snippet)
     ? null : { name: ref.name, open: () => setSelected(identity(spaceId, ref)) }), [references, spaceId]);
@@ -102,7 +102,7 @@ export function CitedReport({ content, references, spaceId, children }) {
   }, [selected, reference]);
   const close = () => setSelected(null);
   return <>
-    {content != null && <Report content={content} links={links} />}
+    {content != null && <Report content={content} links={links} check={check} />}
     {children}
     {!!references?.length && <div className="agent-citations">
       <strong>资料来源</strong>

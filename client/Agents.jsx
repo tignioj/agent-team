@@ -280,7 +280,8 @@ export default function AgentConsole({ resource, context, space, history, openAr
           {result.file ? <SandboxOutput key={result.id} {...{ result, resource, space, context, openArtifact }} />
             : <pre className="sandbox-output">{result.answer}</pre>}
           <Citations references={result.references} spaceId={context.space_id} />
-        </> : <CitedReport content={result.answer} references={result.references} spaceId={context.space_id} />}
+        </> : <CitedReport content={result.answer} references={result.references}
+          spaceId={context.space_id} check={agent.engine === 'model'} />}
       </section>}
       {!!runs.length && <details className="run-history">
         <summary><History size={15} /> 我的运行记录 · 最近 {runs.length} 次</summary>

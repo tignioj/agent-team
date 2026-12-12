@@ -182,7 +182,7 @@ export function ChatMessage({ message, me, spaceId, quote, task }) {
         {message.target_name && <strong className="chat-mention">@{message.target_name} </strong>}
         {message.restricted ? <span className="muted">你没有权限查看此回复。</span>
           : message.use_sandbox ? <pre>{message.content}</pre>
-          : agent ? <CitedReport content={message.content} references={message.references} spaceId={spaceId} />
+          : agent ? <CitedReport content={message.content} references={message.references} spaceId={spaceId} check={message.model} />
           : <span>{message.content}</span>}
         {!message.restricted && (!agent || message.use_sandbox) && <Citations references={message.references} spaceId={spaceId} />}
         {!message.restricted && !!message.upstream?.length && <details><summary>上游依据</summary>

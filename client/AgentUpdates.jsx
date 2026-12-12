@@ -100,7 +100,7 @@ function Compare({ item, space, saved, openAgent, close }) {
       <strong>试问结果</strong>
       <RetrievalDetails result={result} />
       {result.warnings?.map(message => <p key={message} className="muted">{message}</p>)}
-      <CitedReport content={result.answer} references={result.references} spaceId={space.id} />
+      <CitedReport content={result.answer} references={result.references} spaceId={space.id} check={model} />
     </section>}
     <div className="row between trial-actions">
       <button className="text-btn" onClick={() => openAgent(item.id)} disabled={busy}>打开当前 Agent<ChevronRight size={15} /></button>

@@ -19,6 +19,10 @@ test('多词问答说明各词遗漏、直接查看引文、填入关键词后�
   await result.getByText(/1\/2 个词有片段入选/).waitFor();
   await result.getByText('无命中', { exact: true }).waitFor();
   await result.getByText('已引用 [1]').waitFor();
+  await button(result, '查看未标引用处 · 1/2').click();
+  const gaps = result.locator('.check-citations .report-gap');
+  assert.equal(await gaps.count(), 1);
+  assert.equal(await gaps.textContent(), '停产与否尚无法确认。');
   await button(result, '核对引用 1 · 售后.md').click();
   const dialog = owner.getByRole('dialog');
   assert.equal(await dialog.locator('mark').textContent(), '保修期');
@@ -27,6 +31,11 @@ test('多词问答说明各词遗漏、直接查看引文、填入关键词后�
   await result.scrollIntoViewIfNeeded();
   if (process.env.BROWSER_SCREENS) await owner.screenshot({ path: 'output/playwright/retrieval-mobile.png' });
   assert.ok(await owner.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await button(result, '源码').click();
+  assert.equal(await gaps.count(), 0);
+  await button(result, '预览').click();
+  await button(result, '关闭高亮 · 1/2').click();
+  assert.equal(await gaps.count(), 0);
   await form.getByLabel('输出方式').selectOption('file');
   await confirm.check();
   await button(result, '将“停产条款”填为关键词').click();

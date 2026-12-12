@@ -200,7 +200,8 @@ test('模型调用需明确授权，等待期间撤权不返回数据或创建�
     received();
     await wait;
     if (requests.length === 3) return res.writeHead(500).end('provider-secret');
-    const content = requests.length === 4 ? '归纳政策 [99]' : requests.length > 4 ? '未给出依据' : '归纳政策 [1]';
+    const content = requests.length === 4 ? '归纳政策 [99]' : requests.length > 4 ?
+      '未给出依据。~~撤回 [1]~~ ![说明 [2]](broken)' : '归纳政策 [1]';
     res.end(JSON.stringify({ choices: [{ message: { content } }] }));
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -241,6 +242,7 @@ test('模型调用需明确授权，等待期间撤权不返回数据或创建�
   assert.match(JSON.stringify(await run(424)), /未引用资料/);
   const preview = await call(member.cookie, 'POST', path, { ...body, output: 'preview' });
   assert.match(preview.warnings[0], /有待核实/);
+  assert.ok(preview.references.every(ref => !ref.cited));
   assert.equal(db.prepare("SELECT count(*) AS n FROM resources WHERE tenant_id=? AND kind='file'").get(owner.tenant_id).n, 1);
   assert.equal((await call(owner.cookie, 'GET', policy)).usage.running, 0);
 });

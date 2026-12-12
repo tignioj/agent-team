@@ -1,4 +1,4 @@
-import { lexer, walkTokens } from 'marked';
+import { lexer, type Token, type Tokens } from 'marked';
 
 // The gateway and the preview must agree on what is visible Markdown prose.
 // Limit expansion of sparse tables before invoking the parser.
@@ -13,21 +13,77 @@ export function markdown(content: string) {
   }
 }
 
-export function citationNumbers(content: string, count: number) {
+export const renderDepth = 20;
+
+interface Prose { text: boolean; marked: boolean }
+
+// The renderer uses the same token identities to highlight unmarked blocks.
+// This measures the presence of a visible label, never factual entailment.
+export function inspectCitations(tokens: Token[] | null, count: number) {
   const numbers = new Set<number>();
+  const gaps = new Set<object>();
+  let blocks = 0;
   let invalid = false;
-  const tokens = markdown(content);
-  if (!tokens) return { numbers, invalid: true };
-  try {
-    walkTokens(tokens, token => {
-      if (token.type !== 'text' || token.tokens) return;
-      for (const match of token.text.matchAll(/\[([+-]?\d+(?:\s*[,，、-]\s*\d+)*)\]/g)) {
-        const n = Number(match[1]);
-        if (!Number.isSafeInteger(n) || n < 1 || n > count || String(n) !== match[1]) invalid = true;
-        else numbers.add(n);
+  function collect(value: string, part: Prose | null) {
+    const rest = value.replace(/\[([+-]?\d+(?:\s*[,，、-]\s*\d+)*)\]/g, (_, label: string) => {
+      const n = Number(label);
+      if (!Number.isSafeInteger(n) || n < 1 || n > count || String(n) !== label) invalid = true;
+      else {
+        numbers.add(n);
+        if (part) part.marked = true;
       }
+      return '';
     });
-  } catch { invalid = true; }
+    if (part && /[\p{L}\p{N}]/u.test(rest)) part.text = true;
+  }
+  function block(key: object, inline: Token[], depth: number) {
+    const state = { text: false, marked: false };
+    visit(inline, depth, state);
+    if (!state.text) return;
+    blocks++;
+    if (!state.marked) gaps.add(key);
+  }
+  // undefined starts a block. null collects numbers without counting a
+  // heading, quote or table header as another prose paragraph.
+  function visit(items: Token[], depth: number, part?: Prose | null) {
+    if (depth > renderDepth) { invalid = true; return; }
+    for (const item of items) {
+      switch (item.type) {
+        case 'heading': case 'blockquote':
+          visit(item.tokens ?? [], depth + 1, null);
+          break;
+        case 'paragraph': case 'text':
+          if (item.tokens) {
+            if (part === undefined) block(item, item.tokens, depth + 1);
+            else visit(item.tokens, depth + 1, part);
+          } else collect(item.text, part ?? null);
+          break;
+        case 'strong': case 'em': case 'link':
+          visit(item.tokens ?? [], depth + 1, part);
+          break;
+        case 'list':
+          for (const entry of item.items) visit(entry.tokens, depth + 1, part);
+          break;
+        case 'table': {
+          const cells = (row: Tokens.TableCell[]) => row.flatMap(cell => cell.tokens);
+          visit(cells(item.header), depth + 1, null);
+          for (const row of item.rows) {
+            if (part === undefined) block(row, cells(row), depth + 1);
+            else visit(cells(row), depth + 1, part);
+          }
+          break;
+        }
+        // Ignore code, raw HTML, image descriptions and deleted text.
+      }
+    }
+  }
+  if (tokens) visit(tokens, 0);
+  else invalid = true;
+  return { numbers, invalid, blocks, gaps };
+}
+
+export function citationNumbers(content: string, count: number) {
+  const { numbers, invalid } = inspectCitations(markdown(content), count);
   return { numbers, invalid };
 }
 

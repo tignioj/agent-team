@@ -64,7 +64,7 @@ function Memories({ path, owner, selected, select, close, changed }) {
   </Modal>;
 }
 
-function Turns({ thread, spaceId, reuse }) {
+function Turns({ thread, spaceId, reuse, model }) {
   const log = useRef(null);
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
@@ -79,7 +79,7 @@ function Turns({ thread, spaceId, reuse }) {
           <button type="button" className="text-btn" onClick={() => reuse(turn)}>复用提问</button></div>
         {turn.warnings.map(w => <p className="muted" key={w}>{w}</p>)}
         <RetrievalDetails result={turn} reuse={keywords => reuse({ ...turn, keywords })} />
-        <CitedReport content={turn.answer} references={turn.references} spaceId={spaceId} />
+        <CitedReport content={turn.answer} references={turn.references} spaceId={spaceId} check={model} />
       </details>)}
   </div>;
 }
@@ -155,7 +155,7 @@ export function useConversation({ resource, context, space, ready, busy, reset, 
     {error && <p className="error" role="alert">{error}</p>}
     {tool && <div className="row">工具结果 · {tool.name}
       <button className="text-btn" disabled={busy} onClick={() => setTool(null)}>移除结果</button></div>}
-    {thread && <Turns thread={thread} spaceId={context.space_id} reuse={reuse} />}
+    {thread && <Turns thread={thread} spaceId={context.space_id} reuse={reuse} model={resource.agent?.engine === 'model'} />}
     {thread?.blocked && <p className="error">此对话的历史资料已失效，请新建对话。</p>}
     {file && <details><summary>{file.name} · 核对附件</summary><pre className="agent-text">{file.content}</pre>
       <button className="text-btn" disabled={busy} onClick={() => setFile(null)}>移除附件</button></details>}

@@ -127,7 +127,8 @@ function TaskDetail({ task, path, spaceId, act, openArtifact }) {
     {task.note && <p className="chat-guard">验收意见 · {task.note}</p>}
     {result && <section className="stack">
       <strong>{result.name} · 当前结果</strong>
-      <CitedReport content={full?.content ?? result.content} references={result.references} spaceId={spaceId}>
+      <CitedReport content={full?.content ?? result.content} references={result.references} spaceId={spaceId}
+        check={result.model && (!result.truncated || !!full)}>
         {result.truncated && !full && <button className="text-btn" onClick={load}>展开完整结果后验收</button>}
         {error && <p className="error">{error}</p>}
       </CitedReport>
