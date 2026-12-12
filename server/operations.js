@@ -1,13 +1,6 @@
 import { db, fail, route } from './core.js';
 import { activeMember } from './resource-access.js';
-
-const windowSize = 512;
-
-function percentile(rows, key) {
-  if (!rows.length) return null;
-  const values = rows.map(row => row[key]).sort((a, b) => a - b);
-  return Number(values[Math.ceil(.95 * values.length) - 1].toFixed(2));
-}
+import { operationMetrics } from './operation-metrics.ts';
 
 function spaceHealth(req) {
   const { tenant_id: tenant } = req.user;
@@ -46,7 +39,7 @@ export default function registerOperations(app) {
   // Never capture paths, arguments, user IDs or traces. Every tenant has an
   // independent bounded window. Neither the health check nor guest traffic
   // participates in the authenticated latency distribution.
-  const windows = new Map();
+  const metrics = operationMetrics();
   app.get('/healthz', (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
@@ -60,23 +53,15 @@ export default function registerOperations(app) {
   app.get('/api/spaces/:spaceId/health', route(spaceHealth, { deferred: true }));
   app.get('/api/operations', route(req => {
     if (!req.user.is_admin) fail(403, '仅企业管理员可查看接口运行指标');
-    const rows = windows.get(req.user.tenant_id) ?? [];
-    return { count: rows.length, limit: windowSize, p95_ms: percentile(rows, 'ms'),
-      begin_p95_ms: percentile(rows, 'wait'), server_errors: rows.filter(row => row.error).length,
-      busy: rows.filter(row => row.busy).length };
+    return metrics.read(req.user.tenant_id);
   }, { deferred: true }));
   app.use('/api', (req, res, next) => {
     const start = performance.now();
     res.once('finish', () => {
       const tenant = req.user?.tenant_id;
       if (!tenant) return;
-      const rows = windows.get(tenant) ?? [];
-      rows.push({ ms: performance.now()-start, wait: req.beginWait ?? 0,
+      metrics.record(tenant, { ms: performance.now()-start, wait: req.beginWait ?? 0,
         error: res.statusCode >= 500, busy: !!req.sqliteBusy });
-      if (rows.length > windowSize) rows.shift();
-      windows.delete(tenant);
-      windows.set(tenant, rows);
-      if (windows.size > 256) windows.delete(windows.keys().next().value);
     });
     next();
   });

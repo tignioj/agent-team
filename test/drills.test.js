@@ -20,9 +20,12 @@ test('并发演练启动独立服务，验证每类前台请求、后台索引�
   for (const phase of [data.baseline, data.loaded]) {
     assert.equal(phase.count, 20);
     assert.deepEqual(phase.errors, {});
+    assert.equal(phase.server.server_errors + phase.server.busy, 0);
     assert.ok(phase.p50_ms <= phase.p95_ms && phase.p95_ms <= phase.p99_ms && phase.p99_ms <= phase.max_ms);
     for (const name of ['agent','resources','search','write','workbench']) assert.equal(phase.operations[name].count, 4);
   }
+  assert.equal(data.baseline.server.count, 20);
+  assert.ok(data.loaded.server.count > 20);
   assert.equal(data.window.busy + data.window.server_errors, 0);
   assert.ok(data.jobs.index_drained_ms >= data.jobs.sync_ms);
   assert.ok(data.jobs.exports_drained_ms >= data.jobs.exports_queued_ms);

@@ -140,6 +140,18 @@ async function background({ owner, local, here, idle, health }, { endpoint, kb, 
     observed_index_queue: peakIndex, observed_export_queue: peakExports, imported_bytes: Buffer.byteLength(feed) };
 }
 
+// The 512-request window is useful for recent latency but can drop errors
+// early in a run. Subtract snapshots taken outside each timed interval.
+function serverCounts(before, after) {
+  assert.ok(before.since && before.since === after.since, '服务端指标已重置，请重跑演练');
+  const delta = {};
+  for (const key of ['count', 'server_errors', 'busy']) {
+    assert.ok(after[key] >= before[key], '服务端计数倒退，请重跑演练');
+    delta[key] = after[key] - before[key];
+  }
+  return delta;
+}
+
 async function run(state) {
   const { owner, connect, resource, idle } = state;
   const work = await prepare(state);
@@ -150,13 +162,18 @@ async function run(state) {
   await until(idle, '准备索引');
   const warm = await measure(work, 1, performance.now());
   assert.deepEqual(warm.errors, {});
+  const before = await owner.get('/operations');
   const baseline = await measure(work, config.rounds, performance.now());
+  const middle = await owner.get('/operations');
+  baseline.server = serverCounts(before.totals, middle.totals);
   const start = performance.now();
   const [loaded, { samples, ...jobs }] = await Promise.all([
     measure(work, config.rounds, start), background(state, { ...source, upload, file, content }, start),
   ]);
   jobs.last_in_load_sample = samples.findLast(item => item.at <= loaded.duration_ms) ?? null;
-  const window = await owner.get('/operations');
+  const { totals, ...window } = await owner.get('/operations');
+  loaded.server = serverCounts(middle.totals, totals);
+  for (const phase of [baseline, loaded]) assert.ok(phase.server.count >= phase.count, '服务端样本缺失');
   const final = await owner.get(state.root + '/health');
   assert.equal(final.index.queued + final.exports.queued + final.connections.expired + final.agents.running, 0);
   return { node: process.version, config, baseline, loaded, jobs, window };
@@ -168,13 +185,14 @@ else {
   console.log(report.node, '· 独立磁盘库 · 两轮相同的前台操作', report.config);
   for (const [title, row] of [['仅前台', report.baseline], ['叠加后台', report.loaded]]) {
     console.log(title, '· 前台耗时', row.duration_ms, 'ms · 成功请求/秒', row.success_per_s, '· HTTP 错误', row.errors);
+    console.log('本轮服务端计数（含后台接口调用）', row.server);
     console.table({ ...row.operations, overall: statsForDisplay(row) });
   }
   console.log('后台任务（从第二轮开始计时）', report.jobs);
   console.log('服务端最近一次滚动窗口（含准备、查询与队列采样）', report.window);
 }
-if (Object.keys(report.baseline.errors).length || Object.keys(report.loaded.errors).length ||
-  report.window.server_errors || report.window.busy) process.exitCode = 1;
+if ([report.baseline, report.loaded].some(row => Object.keys(row.errors).length ||
+  row.server.server_errors || row.server.busy) || report.window.server_errors || report.window.busy) process.exitCode = 1;
 
 function statsForDisplay({ count, p50_ms, p95_ms, p99_ms, max_ms }) {
   return { count, p50_ms, p95_ms, p99_ms, max_ms };
