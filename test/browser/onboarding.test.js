@@ -65,7 +65,11 @@ test('首次使用全程通过界面注册、建空间、添加知识、创建�
   await page.getByLabel('检索关键词').fill('保修期');
   await screenshot(page, 'first-question-mobile');
   await button(page.locator('form.agent-run'), '运行 Agent').click();
-  await button(page, '定位原文').click();
+  await button(page, '定位原文').waitFor();
+  const cite = page.getByRole('button', { name: /核对引用 1/ });
+  await cite.scrollIntoViewIfNeeded();
+  await screenshot(page, 'first-answer-mobile');
+  await cite.click();
   assert.equal(await dialog.locator('mark').textContent(), '保修期');
   assert.match(await dialog.locator('pre').textContent(), /三个月/);
   assert.equal(created.length, 2);
@@ -120,8 +124,15 @@ test('共享知识库试用在接收方建 Agent，仅检索授权沿原共享�
   await admin.getByText('查看片段', { exact: true }).click();
   assert.match(await admin.locator('.citation-excerpt').textContent(), /保修期两年/);
   assert.equal(await button(admin, '定位原文').count(), 0);
+  const reads = [];
+  admin.on('request', req => { if (req.url().includes('/documents/')) reads.push(req.url()); });
+  await button(admin, '核对引用 1 · 售后.md').click();
+  await dialog.getByText('保修期两年。').waitFor();
+  await dialog.getByText(/仅允许查看检索片段/).waitFor();
+  assert.deepEqual(reads, [], '仅检索授权点击编号不得请求原文');
   await api(owner, 'DELETE', '/grants/' + grant.id, { version: 1 });
   await admin.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await admin.locator('.citation-excerpt').waitFor({ state: 'detached' });
+  await dialog.waitFor({ state: 'detached' });
   assert.equal(await admin.getByText(/保修期两年/).count(), 0);
 });

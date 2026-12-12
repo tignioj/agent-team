@@ -3,22 +3,28 @@ import { Code2, Eye } from 'lucide-react';
 import { markdown } from '../shared/evidence.ts';
 import './report.css';
 
-function citations(text) {
-  return text.split(/(\[[1-9]\d{0,2}\])/g).map((part, index) =>
-    index % 2 ? <span key={index} className="report-cite">{part}</span> : part);
+function citations(text, links) {
+  return text.split(/(\[[1-9]\d{0,2}\])/g).map((part, index) => {
+    if (index % 2 === 0) return part;
+    const number = Number(part.slice(1, -1));
+    const link = links?.[number - 1];
+    return link ? <button key={index} type="button" className="report-cite" title={link.name}
+      aria-label={'核对引用 ' + number + ' · ' + link.name} onClick={link.open}>{part}</button>
+      : <span key={index} className="report-cite">{part}</span>;
+  });
 }
 
 // Only construct known React elements. Never pass through HTML, URLs, attributes
 // or the parser's HTML output from an uploaded document or model response.
-function render(tokens, depth = 0) {
+function render(tokens, links, depth = 0) {
   if (depth > 20) return tokens.map(token => token.raw).join('');
-  const children = token => render(token.tokens, depth + 1);
+  const children = token => render(token.tokens, links, depth + 1);
   return tokens.map((token, index) => {
     switch (token.type) {
       case 'space': case 'def': return null;
       case 'hr': return <hr key={index} />;
       case 'br': return <br key={index} />;
-      case 'text': return token.tokens ? children(token) : citations(token.text);
+      case 'text': return token.tokens ? children(token) : citations(token.text, links);
       case 'paragraph': return <p key={index}>{children(token)}</p>;
       case 'heading': {
         const Heading = ['h2', 'h3', 'h4', 'h5', 'h6', 'h6'][token.depth - 1];
@@ -58,18 +64,18 @@ function render(tokens, depth = 0) {
   });
 }
 
-function preview(content) {
+function preview(content, links) {
   try {
     const tokens = markdown(content);
-    return tokens && render(tokens);
+    return tokens && render(tokens, links);
   } catch {
     return null;
   }
 }
 
-export default function Report({ content = '' }) {
+export default function Report({ content = '', links }) {
   const [source, setSource] = useState(false);
-  const rendered = useMemo(() => preview(content), [content]);
+  const rendered = useMemo(() => preview(content, links), [content, links]);
   return <section className="report">
     {rendered ? <div className="report-mode" role="group" aria-label="显示方式">
       <button type="button" aria-pressed={!source} onClick={() => setSource(false)}><Eye size={15} />预览</button>

@@ -2,8 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BookMarked, Paperclip, Plus, Trash2 } from 'lucide-react';
 import { api, Confirm, Form, formatTime, Modal } from './ui.jsx';
 import { extractText, supportedFiles } from './files.js';
-import { Citations } from './Citations.jsx';
-import Report from './Report.jsx';
+import { CitedReport } from './Citations.jsx';
 
 function Memories({ path, owner, selected, select, close, changed }) {
   const [rows, setRows] = useState(null);
@@ -78,8 +77,7 @@ function Turns({ thread, spaceId, reuse }) {
         <div className="row between"><small className="muted">{formatTime(turn.created_at)} · {turn.terms.join('、')}</small>
           <button type="button" className="text-btn" onClick={() => reuse(turn)}>复用提问</button></div>
         {turn.warnings.map(w => <p className="muted" key={w}>{w}</p>)}
-        <Report content={turn.answer} />
-        <Citations references={turn.references} spaceId={spaceId} />
+        <CitedReport content={turn.answer} references={turn.references} spaceId={spaceId} />
       </details>)}
   </div>;
 }

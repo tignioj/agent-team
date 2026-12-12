@@ -1,8 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Bot, ListChecks, MessageCircle, MessagesSquare, Pencil, Plus, Search, Send, Users } from 'lucide-react';
 import { api, Avatar, Confirm, Empty, Form, formatTime, Modal, PageHeader, roleNames } from './ui.jsx';
-import Report from './Report.jsx';
-import { Citations } from './Citations.jsx';
+import { Citations, CitedReport } from './Citations.jsx';
 import ChatTasks from './ChatTasks.jsx';
 import { providerName } from './Sandbox.jsx';
 import './chats.css';
@@ -183,8 +182,9 @@ export function ChatMessage({ message, me, spaceId, quote, task }) {
         {message.target_name && <strong className="chat-mention">@{message.target_name} </strong>}
         {message.restricted ? <span className="muted">你没有权限查看此回复。</span>
           : message.use_sandbox ? <pre>{message.content}</pre>
-          : agent ? <Report content={message.content} /> : <span>{message.content}</span>}
-        {!message.restricted && <Citations references={message.references} spaceId={spaceId} />}
+          : agent ? <CitedReport content={message.content} references={message.references} spaceId={spaceId} />
+          : <span>{message.content}</span>}
+        {!message.restricted && (!agent || message.use_sandbox) && <Citations references={message.references} spaceId={spaceId} />}
         {!message.restricted && !!message.upstream?.length && <details><summary>上游依据</summary>
           <Citations references={message.upstream} spaceId={spaceId} /></details>}
       </div>

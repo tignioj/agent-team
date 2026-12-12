@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
 import { Check, ChevronLeft, Play, Plus, X } from 'lucide-react';
 import { api, Confirm, Form, Modal } from './ui.jsx';
-import { Citations } from './Citations.jsx';
-import Report from './Report.jsx';
+import { Citations, CitedReport } from './Citations.jsx';
 
 const statuses = { open: '待处理', active: '进行中', running: '执行中', review: '待验收', done: '已完成', cancelled: '已取消' };
 const preset = ['拆解原消息中的问题，列出需要核实的要点', '检索相关资料，提取可核验的依据', '对照上一步结果分析差异，标明不确定项', '综合原问题和上一步结果，编写带来源的报告'];
@@ -128,10 +127,10 @@ function TaskDetail({ task, path, spaceId, act, openArtifact }) {
     {task.note && <p className="chat-guard">验收意见 · {task.note}</p>}
     {result && <section className="stack">
       <strong>{result.name} · 当前结果</strong>
-      <Report content={full?.content ?? result.content} />
-      {result.truncated && !full && <button className="text-btn" onClick={load}>展开完整结果后验收</button>}
-      {error && <p className="error">{error}</p>}
-      <Citations references={result.references} spaceId={spaceId} />
+      <CitedReport content={full?.content ?? result.content} references={result.references} spaceId={spaceId}>
+        {result.truncated && !full && <button className="text-btn" onClick={load}>展开完整结果后验收</button>}
+        {error && <p className="error">{error}</p>}
+      </CitedReport>
       {!!result.upstream?.length && <details><summary>上游依据</summary><Citations references={result.upstream} spaceId={spaceId} /></details>}
     </section>}
     {task.artifact && <button className="btn" onClick={() => openArtifact(task.artifact.id)}>打开报告 · {task.artifact.name}</button>}

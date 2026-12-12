@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, Modal } from './ui.jsx';
 import DocumentEditor from './DocumentEditor.jsx';
+import Report from './Report.jsx';
 
 function Original({ reference, spaceId, close }) {
   const [doc, setDoc] = useState(null);
@@ -21,6 +22,11 @@ function Original({ reference, spaceId, close }) {
       try {
         const row = await api(url, { signal });
         if (signal.aborted) return;
+        if (row.revision !== reference.revision) {
+          setDoc(null);
+          setError('原文修订已变化，请重新打开引用。');
+          return;
+        }
         setError('');
         setDoc(row);
         if (!row.can_propose) setEditing(false);
@@ -30,10 +36,18 @@ function Original({ reference, spaceId, close }) {
         setError(err.message);
       }
     }
-    check();
-    window.addEventListener('focus', check);
-    return () => { controller?.abort(); window.removeEventListener('focus', check); };
-  }, [url]);
+    const refresh = () => { if (!document.hidden) check(); };
+    refresh();
+    const timer = setInterval(refresh, 30000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      clearInterval(timer);
+      controller?.abort();
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [url, reference.revision]);
   const at = reference.offset;
   useEffect(() => { mark.current?.scrollIntoView({ block: 'center' }); }, [doc?.revision, at, editing]);
   async function propose(fields) {
@@ -71,19 +85,42 @@ function SourceAction({ reference, open }) {
   </details>;
 }
 
-export function Citations({ references, spaceId }) {
+function identity(spaceId, ref) {
+  return [spaceId, ref.kb_id, ref.shared_id, ref.version, ref.document_id, ref.revision, ref.offset, ref.length,
+    ref.can_read ? 'read' : 'search'].join('/');
+}
+
+// The Markdown supplies only the displayed number. Access and targets always
+// come from the authorized, ordered references returned with this answer.
+export function CitedReport({ content, references, spaceId, children }) {
   const [selected, setSelected] = useState(null);
-  if (!references?.length) return null;
-  const reference = references[selected];
-  return <div className="agent-citations">
-    <strong>资料来源</strong>
-    {references.map((ref, i) => <div className="row between" key={i}>
-      <span>[{i + 1}] {ref.name} · {ref.extra ? { attachment: '临时附件', space: '空间记忆', personal: '个人记忆', tool: '工具结果' }[ref.extra]
-        : '知识库 v' + ref.version + ' · 修订 ' + ref.revision}
-        {ref.cited != null && !ref.cited && <small className="muted"> · 命中未引用</small>}</span>
-      <SourceAction reference={ref} open={() => setSelected(i)} />
-    </div>)}
-    {reference?.can_read && <Original key={[spaceId, reference.shared_id, reference.version, reference.document_id, reference.revision].join('/')}
-      reference={reference} spaceId={spaceId} close={() => setSelected(null)} />}
-  </div>;
+  const links = useMemo(() => references?.map(ref => ref.extra || ref.cited === false || (!ref.can_read && !ref.snippet)
+    ? null : { name: ref.name, open: () => setSelected(identity(spaceId, ref)) }), [references, spaceId]);
+  const reference = selected && references?.find(ref => identity(spaceId, ref) === selected);
+  useEffect(() => {
+    if (selected && !reference) setSelected(null);
+  }, [selected, reference]);
+  const close = () => setSelected(null);
+  return <>
+    {content != null && <Report content={content} links={links} />}
+    {children}
+    {!!references?.length && <div className="agent-citations">
+      <strong>资料来源</strong>
+      {references.map((ref, i) => <div className="row between" key={i}>
+        <span>[{i + 1}] {ref.name} · {ref.extra ? { attachment: '临时附件', space: '空间记忆', personal: '个人记忆', tool: '工具结果' }[ref.extra]
+          : '知识库 v' + ref.version + ' · 修订 ' + ref.revision}
+          {ref.cited != null && !ref.cited && <small className="muted"> · 命中未引用</small>}</span>
+        <SourceAction reference={ref} open={() => setSelected(identity(spaceId, ref))} />
+      </div>)}
+    </div>}
+    {reference?.can_read ? <Original key={selected} {...{ reference, spaceId, close }} />
+      : reference?.snippet && <Modal title={'引用片段 · ' + reference.name} onClose={close}>
+        <p className="muted small-text">知识库 v{reference.version} · 修订 {reference.revision} · 仅允许查看检索片段</p>
+        <pre className="agent-text">{reference.snippet}</pre>
+      </Modal>}
+  </>;
+}
+
+export function Citations({ references, spaceId }) {
+  return <CitedReport {...{ references, spaceId }} />;
 }

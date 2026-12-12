@@ -8,10 +8,9 @@ import Drafts from './Drafts.jsx';
 import Permissions from './Permissions.jsx';
 import Knowledge from './Knowledge.jsx';
 import FirstAnswer from './FirstAnswer.jsx';
-import Report from './Report.jsx';
 import TableInsight from './TableInsight.jsx';
 import AgentConsole, { AgentFields } from './Agents.jsx';
-import { Citations } from './Citations.jsx';
+import { Citations, CitedReport } from './Citations.jsx';
 import Apps, { Deployments } from './Apps.jsx';
 
 const kinds = {
@@ -213,8 +212,8 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
               {...{ resource, context, space, openArtifact }} history={!!version} guided={selection.guided} />
           : resource.kind === 'app'
             ? <Apps key={resource.id + ':' + resource.version} {...{ resource, context, notify }} />
-            : <Report content={resource.content} />}
-        {resource.references && <Citations references={resource.references} spaceId={context.space_id} />}
+            : <CitedReport content={resource.content} references={resource.references} spaceId={context.space_id} />}
+        {resource.kind === 'app' && <Citations references={resource.references} spaceId={context.space_id} />}
       </div>}
       {current === 'permissions' && <Permissions {...{ resource, data, hubs, reload, notify, openHubs }} />}
       {current === 'drafts' && <Drafts {...{ resource, context, reload, notify }} />}

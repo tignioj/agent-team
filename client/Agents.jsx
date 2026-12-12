@@ -1,10 +1,9 @@
 import React, { useEffect, useLayoutEffect, useState } from 'react';
 import { BookOpen, Bot, Box, ChevronRight, History, Play, Plus, ShieldCheck } from 'lucide-react';
 import { api, Confirm, formatTime } from './ui.jsx';
-import Report from './Report.jsx';
 import { usePreview } from './usePreview.js';
 import FirstAnswer from './FirstAnswer.jsx';
-import { Citations } from './Citations.jsx';
+import { Citations, CitedReport } from './Citations.jsx';
 import { SkillBindings } from './SkillBindings.jsx';
 import { AgentTools, ToolBindings } from './Tools.jsx';
 import { useConversation } from './Conversations.jsx';
@@ -190,7 +189,7 @@ export default function AgentConsole({ resource, context, space, history, openAr
   return <div className="agent-board stack">
     {guided && ready && !sandbox && !result && !runs.length && <FirstAnswer step={3}>
       <p>{agent.engine === 'local' ? '输入文档中出现的关键词，点击「运行 Agent」。' : '填写任务说明，核对发送范围后确认运行。'}
-        在回答下方查看引用。有原文权限时，可点击「定位原文」核对具体段落。</p>
+        点击回答中的引用编号核对资料，有原文权限时可直接定位到具体段落。</p>
     </FirstAnswer>}
     {resource.content && <p className="agent-text">{resource.content}</p>}
     {agent && <div className="agent-abilities row">
@@ -268,9 +267,11 @@ export default function AgentConsole({ resource, context, space, history, openAr
         {result.terms && <p className="muted small-text">本次检索词 · {result.terms.join('、')}</p>}
         {!!result.preview_ms && !result.file && <small className="muted">本次预览最多保留 {result.preview_ms / 60000} 分钟。</small>}
         {result.warnings?.map(warning => <p className="muted" key={warning} role="status">{warning}</p>)}
-        {result.file ? <SandboxOutput key={result.id} {...{ result, resource, space, context, openArtifact }} />
-          : result.exit_code != null ? <pre className="sandbox-output">{result.answer}</pre> : <Report content={result.answer} />}
-        <Citations references={result.references} spaceId={context.space_id} />
+        {result.file || result.exit_code != null ? <>
+          {result.file ? <SandboxOutput key={result.id} {...{ result, resource, space, context, openArtifact }} />
+            : <pre className="sandbox-output">{result.answer}</pre>}
+          <Citations references={result.references} spaceId={context.space_id} />
+        </> : <CitedReport content={result.answer} references={result.references} spaceId={context.space_id} />}
       </section>}
       {!!runs.length && <details className="run-history">
         <summary><History size={15} /> 我的运行记录 · 最近 {runs.length} 次</summary>

@@ -4,8 +4,7 @@ import { api, Confirm, Modal } from './ui.jsx';
 import WorkPage from './WorkPage.jsx';
 import { useWorkspaceData, useWorkspacePage } from './workspace-data.js';
 import { usePreview } from './usePreview.js';
-import Report from './Report.jsx';
-import { Citations } from './Citations.jsx';
+import { CitedReport } from './Citations.jsx';
 import { coverageNotice, indexWarning } from '../shared/evidence.ts';
 
 const labels = { changed: '已修订', current: '已发布', added: '新增', removed: '已移除' };
@@ -99,8 +98,7 @@ function Compare({ item, space, saved, openAgent, close }) {
     {result && <section className="stack trial-result" aria-live="polite">
       <strong>试问结果</strong>
       {result.warnings?.map(message => <p key={message} className="muted">{message}</p>)}
-      <Report content={result.answer} />
-      <Citations references={result.references} spaceId={space.id} />
+      <CitedReport content={result.answer} references={result.references} spaceId={space.id} />
     </section>}
     <div className="row between trial-actions">
       <button className="text-btn" onClick={() => openAgent(item.id)} disabled={busy}>打开当前 Agent<ChevronRight size={15} /></button>
