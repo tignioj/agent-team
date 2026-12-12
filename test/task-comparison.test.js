@@ -53,6 +53,7 @@ test('同类任务按原始分组比较，首轮退回后再通过不算首轮�
   await make([], '');
   const stamp = Date.now() - 400000;
   db.prepare('UPDATE chat_task_events SET at_ms=?+version*1500 WHERE task_id=?').run(stamp, manual.id);
+  db.prepare('UPDATE chat_task_events SET at_ms=?+version*1000 WHERE task_id=?').run(stamp, multi.id);
   db.prepare(`UPDATE agent_model_calls SET total_tokens=123 WHERE run_id IN
     (SELECT run_id FROM chat_task_events WHERE task_id=? AND kind='start')`).run(single.id);
   const data = await summary();
@@ -66,8 +67,11 @@ test('同类任务按原始分组比较，首轮退回后再通过不算首轮�
   assert.deepEqual(a.return_reasons, { unclassified: 1 });
   assert.deepEqual([a.returned_tasks, a.resubmitted, a.rework_samples, a.rework_p50_ms], [1,1,1,1500]);
   assert.deepEqual([a.submit_p50_ms, a.review_p50_ms, a.completion_p50_ms], [1500,1500,6000]);
+  assert.deepEqual(a.completion_intervals, { other_ms: 3000, agent_ms: 0, review_ms: 3000 });
   assert.deepEqual([b.mode, b.first_approved, b.attempts, b.calls, b.reported, b.tokens], ['single',1,1,2,2,246]);
   assert.deepEqual([c.mode, c.approved, c.attempts, c.failures, c.calls, c.reported], ['multi',1,3,1,2,0]);
+  assert.deepEqual(c.completion_intervals, { other_ms: 3000, agent_ms: 3000, review_ms: 1000 });
+  assert.equal(c.completion_p50_ms, 7000);
   assert.equal(calls.length, 4);
   assert.equal(estimateCost(b, '100'), 0.0246);
   for (const value of ['', ' ', '-10', 'abc', '1e9999']) assert.equal(estimateCost(b, value), null);
@@ -200,4 +204,36 @@ test('退回按事件计数，跨改编排核对再次送验，取消与时钟�
   db.prepare('UPDATE chat_task_events SET at_ms=? WHERE task_id=? AND version=9').run(stamp, id);
   const skew = await read();
   assert.deepEqual([skew.resubmitted, skew.rework_samples, skew.rework_p50_ms], [2,1,3000]);
+});
+
+test('完成耗时拆分保留改派中的验收等待与改编排后的执行，时钟回退只排除相应计时', async t => {
+  const { make, change, run, owner, localStep, summary, db } = await trial(t, 'pilot-intervals');
+  const { id } = await make([]);
+  await change(id, 1, 'submit', { content: '首次送验' });
+  await change(id, 2, 'assign', { reviewer_id: owner.id });
+  await change(id, 3, 'return', { note: '核实' });
+  await change(id, 4, 'replan', { steps: [localStep] });
+  await run(id, 5);
+  await change(id, 7, 'approve');
+  const other = await make([]);
+  await change(other.id, 1, 'submit', { content: '同步送验' });
+  await change(other.id, 2, 'approve');
+  const pending = await make([]);
+  await change(pending.id, 1, 'submit', { content: '未结束' });
+  const stamp = Date.now() - 30000;
+  db.prepare('UPDATE chat_task_events SET at_ms=?+(version-1)*1000 WHERE task_id=?').run(stamp, id);
+  db.prepare('UPDATE chat_task_events SET at_ms=? WHERE task_id=?').run(stamp, other.id);
+  const read = async () => (await summary()).overall[0];
+  const valid = await read();
+  assert.deepEqual([valid.submit_samples, valid.review_samples, valid.completion_samples], [3, 2, 2]);
+  assert.deepEqual([valid.completion_p50_ms, valid.completion_p95_ms], [0, 7000]);
+  assert.deepEqual(valid.completion_intervals, { other_ms: 3000, agent_ms: 1000, review_ms: 3000 });
+  // The endpoints still form a positive interval. A backward jump inside it
+  // makes both the completion total and this individual rework time unsafe.
+  db.prepare('UPDATE chat_task_events SET at_ms=? WHERE task_id=? AND version=6').run(stamp + 3500, id);
+  const skew = await read();
+  assert.deepEqual([skew.tasks, skew.approved, skew.decided, skew.returns, skew.attempts], [3, 2, 2, 1, 1]);
+  assert.deepEqual([skew.submit_samples, skew.review_samples, skew.completion_samples], [3, 2, 1]);
+  assert.deepEqual(skew.completion_intervals, { other_ms: 0, agent_ms: 0, review_ms: 0 });
+  assert.deepEqual([skew.resubmitted, skew.rework_samples, skew.rework_p50_ms], [1, 0, null]);
 });

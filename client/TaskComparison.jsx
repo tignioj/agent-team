@@ -9,7 +9,7 @@ const labels = { manual: '人工', single: '单步', multi: '多步' };
 const decimal = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 function duration(ms) {
   if (ms == null) return '—';
-  if (ms < 1000) return ms + ' 毫秒';
+  if (ms < 1000) return ms > 0 && ms < 0.1 ? '<0.1 毫秒' : decimal.format(ms) + ' 毫秒';
   if (ms < 60000) return decimal.format(ms / 1000) + ' 秒';
   if (ms < 3600000) return decimal.format(ms / 60000) + ' 分';
   if (ms < 86400000) return decimal.format(ms / 3600000) + ' 小时';
@@ -53,6 +53,54 @@ function Metrics({ title, rows, items, groups }) {
   </table>;
 }
 
+const intervals = { other_ms: '处理与等待', agent_ms: 'Agent 执行', review_ms: '待验收' };
+
+function Timing({ rows }) {
+  const [percent, setPercent] = useState(false);
+  const finished = rows.filter(row => row.approved > 0);
+  const samples = finished.reduce((sum, row) => sum + row.completion_samples, 0);
+  const skipped = finished.reduce((sum, row) => sum + row.approved, 0) - samples;
+  const groups = finished.map(row => {
+    const total = Object.values(row.completion_intervals).reduce((a,b) => a+b, 0);
+    return { ...row, total, mean: row.completion_samples ? total / row.completion_samples : null };
+  });
+  const longest = Math.max(0, ...groups.map(row => row.mean ?? 0));
+  const counts = [
+    ['送验', row => row.submit_samples], ['首次验收', row => row.review_samples],
+    ['完成', row => row.completion_samples],
+  ];
+  return <details className="pilot-detail pilot-timing">
+    <summary>耗时样本与阶段对比 · {samples} 个完成样本</summary>
+    <Metrics title="可用计时样本数" rows={rows} items={counts} groups={[]} />
+    {skipped > 0 && <p className="small-text" role="status">{skipped} 个已完成任务的时间顺序异常，未计入完成耗时。</p>}
+    {!!samples && <>
+      <div className="row between pilot-time-title">
+        <strong>已完成任务 · 平均耗时</strong>
+        <label className="row"><input type="checkbox" checked={percent} onChange={e => setPercent(e.target.checked)} />按占比查看</label>
+      </div>
+      {groups.filter(row => row.mean !== null).map(row => {
+        const unit = percent ? row.total : longest * row.completion_samples;
+        return <div className="pilot-time-row" role="group" aria-label={labels[row.mode] + '耗时拆分'} key={row.mode}>
+          <div className="row between">
+            <span>{labels[row.mode]} · {row.completion_samples} 个样本</span>
+            <strong>{duration(row.mean)}</strong>
+          </div>
+          <div className="pilot-bar" aria-hidden="true">{Object.keys(intervals).map(key =>
+            <span key={key} className={key} style={{ width: (unit ? row.completion_intervals[key] / unit * 100 : 0) + '%' }} />
+          )}</div>
+          <div className="pilot-parts">{Object.entries(intervals).map(([key, title]) =>
+            <span key={key}><i className={key} />{title} <b>{percent
+              ? row.total ? decimal.format(100 * row.completion_intervals[key] / row.total) + '%' : '—'
+              : duration(row.completion_intervals[key] / row.completion_samples)}</b></span>
+          )}</div>
+        </div>;
+      })}
+      <p className="muted small-text">每段取同一批已完成任务的平均值。Agent 执行含失败和中断，待验收包括每轮送验到决定的时间。
+        其余时段包括处理、排队和步骤间等待，无法据此推算人工工时。</p>
+    </>}
+  </details>;
+}
+
 function Results({ rows, price }) {
   const items = price && Number(price) >= 0 ? [...figures,
     ['估算模型费用', row => amount(row, price)], ['每任务估算', row => amount(row, price, row.tasks)]] : figures;
@@ -68,7 +116,8 @@ function Results({ rows, price }) {
   ];
   return <>
     <Metrics title="试点指标对比" rows={rows} items={items} groups={[1,7,12,15]} />
-    {total > 0 && <details className="pilot-rework">
+    <Timing rows={rows} />
+    {total > 0 && <details className="pilot-detail">
       <summary>退回原因与重做耗时 · {total} 次退回</summary>
       <Metrics title="退回情况对比" rows={rows} items={rework} groups={[4]} />
       <p className="muted small-text">按每次退回记录验收人选择的主要原因。同一任务可多次退回。

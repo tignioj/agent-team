@@ -27,43 +27,76 @@ function percentile(values: number[], fraction: number) {
   return sorted[Math.ceil(sorted.length * fraction) - 1];
 }
 
+function elapsed(events: TaskEvent[], from: number, to: number) {
+  if (from < 0 || to < from || to >= events.length) return null;
+  for (let i = from; i <= to; i++) {
+    const at = events[i].at_ms;
+    if (!Number.isSafeInteger(at) || at < 0 || (i > from && at < events[i - 1].at_ms)) return null;
+  }
+  return events[to].at_ms - events[from].at_ms;
+}
+
+// Partition each completed timeline once. Each interval belongs to the
+// state after the previous event. Reassigning a reviewer preserves the
+// wait, and a failed step consumes the time until its failure event.
+type Breakdown = { agent_ms: number; review_ms: number; other_ms: number };
+function addIntervals(events: TaskEvent[], totals: Breakdown) {
+  let phase: keyof Breakdown = 'other_ms';
+  for (let i = 1; i < events.length; i++) {
+    const { kind, at_ms } = events[i];
+    totals[phase] += at_ms - events[i - 1].at_ms;
+    if (kind === 'start') phase = 'agent_ms';
+    else if (kind === 'ready' || kind === 'submit') phase = 'review_ms';
+    else if (kind !== 'assign') phase = 'other_ms';
+  }
+}
+
 function summarize(tasks: Observation[]) {
   const completed: number[] = [], submitted: number[] = [], reviews: number[] = [];
+  const intervals = { agent_ms: 0, review_ms: 0, other_ms: 0 };
   const rework: number[] = [];
   const reasons: Partial<Record<ReturnCategory | 'unclassified', number>> = {};
   let returnedTasks = 0, resubmitted = 0;
   let approved = 0, cancelled = 0, firstApproved = 0, decided = 0;
   let returns = 0, replanned = 0, attempts = 0, failures = 0, calls = 0, reported = 0, tokens = 0;
   for (const { events } of tasks) {
-    const start = events[0].at_ms;
-    const firstSubmit = events.find(event => event.kind === 'ready' || event.kind === 'submit');
-    const firstDecision = events.find(event => event.kind === 'return' || event.kind === 'approve');
+    const firstSubmit = events.findIndex(event => event.kind === 'ready' || event.kind === 'submit');
+    const firstDecision = events.findIndex(event => event.kind === 'return' || event.kind === 'approve');
     const last = events[events.length - 1];
-    if (firstDecision) {
+    if (firstDecision >= 0) {
       decided++;
-      if (firstDecision.kind === 'approve') firstApproved++;
-      if (firstSubmit && firstDecision.at_ms >= firstSubmit.at_ms) reviews.push(firstDecision.at_ms - firstSubmit.at_ms);
+      if (events[firstDecision].kind === 'approve') firstApproved++;
+      if (events[firstDecision].kind === 'return') returnedTasks++;
+      const wait = elapsed(events, firstSubmit, firstDecision);
+      if (wait !== null) reviews.push(wait);
     }
-    if (firstSubmit && firstSubmit.at_ms >= start) submitted.push(firstSubmit.at_ms - start);
+    if (firstSubmit >= 0) {
+      const delay = elapsed(events, 0, firstSubmit);
+      if (delay !== null) submitted.push(delay);
+    }
     if (last.kind === 'cancel') cancelled++;
     if (last.kind === 'approve') {
       approved++;
-      if (last.at_ms >= start) completed.push(last.at_ms - start);
+      const duration = elapsed(events, 0, events.length - 1);
+      if (duration !== null) {
+        completed.push(duration);
+        addIntervals(events, intervals);
+      }
     }
     if (events.some(event => event.kind === 'replan')) replanned++;
-    let returnedAt: number | undefined;
-    if (firstDecision?.kind === 'return') returnedTasks++;
-    for (const event of events) {
+    let returnedIndex: number | undefined;
+    for (const [index, event] of events.entries()) {
       if (event.kind === 'return') {
         returns++;
         const code = isReturnCategory(event.return_category) ? event.return_category : 'unclassified';
         reasons[code] = (reasons[code] ?? 0) + 1;
-        returnedAt = event.at_ms;
-      } else if (returnedAt !== undefined && (event.kind === 'ready' || event.kind === 'submit')) {
+        returnedIndex = index;
+      } else if (returnedIndex !== undefined && (event.kind === 'ready' || event.kind === 'submit')) {
         // Assignment, replanning and failed steps remain part of this cycle.
         resubmitted++;
-        if (event.at_ms >= returnedAt) rework.push(event.at_ms - returnedAt);
-        returnedAt = undefined;
+        const elapsedMs = elapsed(events, returnedIndex, index);
+        if (elapsedMs !== null) rework.push(elapsedMs);
+        returnedIndex = undefined;
       }
       if (event.kind === 'failed') failures++;
       // Bill each attempt once, including requests made before a failure.
@@ -79,6 +112,8 @@ function summarize(tasks: Observation[]) {
     decided, first_approved: firstApproved, returns, replanned, attempts, failures, calls, reported, tokens,
     returned_tasks: returnedTasks, return_reasons: reasons, resubmitted, rework_samples: rework.length,
     rework_p50_ms: percentile(rework, .5),
+    submit_samples: submitted.length, review_samples: reviews.length, completion_samples: completed.length,
+    completion_intervals: intervals,
     submit_p50_ms: percentile(submitted, .5), review_p50_ms: percentile(reviews, .5),
     completion_p50_ms: percentile(completed, .5), completion_p95_ms: percentile(completed, .95),
   };
