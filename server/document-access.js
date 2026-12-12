@@ -3,18 +3,19 @@ import { db, fail } from './core.js';
 // All item, listing and search endpoints share this snapshot and visibility rule.
 // Tightening a document to local also hides earlier publications. Sharing it
 // later only exposes the newly authorized revision, never the older snapshots.
-export const visible = `d.tenant_id = $tenant AND d.resource_id = $resource
+const inScope = `d.tenant_id = $tenant AND d.resource_id = $resource
   AND d.valid_from <= $version AND (d.valid_until IS NULL OR d.valid_until > $version)
-  AND NOT EXISTS (
-    SELECT 1 FROM imported_documents i JOIN data_connections src ON src.id = i.connection_id
-    WHERE i.document_id = d.document_id AND (i.retired OR src.disconnected
-      OR src.expires_at IS NULL OR src.expires_at <= unixepoch('subsec') * 1000)
-  )
   AND ($shared = 0 OR (d.scope = 'shared' AND NOT EXISTS (
     SELECT 1 FROM document_versions restriction
     WHERE restriction.tenant_id = d.tenant_id AND restriction.resource_id = d.resource_id
       AND restriction.document_id = d.document_id AND restriction.revision > d.revision AND restriction.scope = 'local'
   )))`;
+const unavailable = `(i.retired OR src.disconnected
+  OR src.expires_at IS NULL OR src.expires_at <= unixepoch('subsec') * 1000)`;
+export const visible = `${inScope} AND NOT EXISTS (
+  SELECT 1 FROM imported_documents i JOIN data_connections src ON src.id = i.connection_id
+  WHERE i.document_id = d.document_id AND ${unavailable}
+)`;
 const metadata = `d.document_id AS id, d.revision, d.name, d.size, d.scope,
   d.status, d.chunk_count, d.error, d.created_at,
   EXISTS (SELECT 1 FROM imported_documents i WHERE i.document_id = d.document_id) AS imported`;
@@ -32,7 +33,16 @@ export function getDocument(params, docId, withContent = false) {
 }
 
 export function indexStatus(params) {
-  return db.prepare(`SELECT count(*) FILTER (WHERE d.status='queued') AS queued,
+  const status = db.prepare(`SELECT count(*) FILTER (WHERE d.status='queued') AS queued,
     count(*) FILTER (WHERE d.status='failed') AS failed
     FROM document_versions d WHERE ${visible} AND d.status<>'ready'`).get(params);
+  // A suspended import vanishes from the searchable set. Only flag imports
+  // belonging to this exact snapshot and scope. Never expose names or counts.
+  const gap = db.prepare(`SELECT src.required FROM data_connections src
+    JOIN imported_documents i ON i.connection_id=src.id
+    JOIN document_versions d ON d.tenant_id=i.tenant_id AND d.resource_id=i.resource_id AND d.document_id=i.document_id
+    WHERE src.tenant_id=$tenant AND src.resource_id=$resource AND ${inScope} AND ${unavailable}
+    ORDER BY src.required DESC LIMIT 1`).get(params);
+  if (gap) status.gap = gap.required ? 'required' : 'optional';
+  return status;
 }

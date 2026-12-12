@@ -12,7 +12,7 @@ import { renderExtract } from '../shared/skills.ts';
 import registerTools from './tools.js';
 import { forgetResult } from './tool-config.js';
 import { fileJob, materializeFile, registerFiles, rememberOutput } from './agent-files.js';
-import { citationNumbers, indexWarning } from '../shared/evidence.ts';
+import { citationNumbers, coverageNotice, indexWarning } from '../shared/evidence.ts';
 import registerConversations, { personalContext, privateMatches, saveTurn } from './conversations.js';
 import registerPreviews, { rememberPreview } from './run-previews.js';
 
@@ -245,7 +245,13 @@ function recheck(req, run) {
 function complete(req, run, answer) {
   const current = recheck(req, run);
   const warnings = [];
-  if (!run.sandbox && indexWarning(run.index)) warnings.push(indexWarning(run.index));
+  if (!run.sandbox) {
+    // Preserve both the coverage at retrieval and changes during model I/O.
+    const issue = indexWarning(run.index) || indexWarning(current.index);
+    if (issue) warnings.push(issue);
+    const note = coverageNotice(run.index) || coverageNotice(current.index);
+    if (note) run.notice = [note, run.notice].filter(Boolean).join(' ');
+  }
   run.cited = new Set(run.matches.map((_, i) => i + 1));
   if (run.matches.length && run.config.engine === 'model') {
     const { numbers, invalid } = citationNumbers(answer, run.matches.length);

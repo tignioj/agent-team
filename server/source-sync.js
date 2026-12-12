@@ -22,9 +22,12 @@ export function schedule(req, state) {
     audit(req, 'source.unschedule', event);
     return;
   }
-  configuredSource(state);
+  const source = configuredSource(state);
   const { minutes } = req.body;
   if (!Number.isSafeInteger(minutes) || minutes < 5 || minutes > 10080) fail(400, '同步间隔须为 5 至 10080 分钟的整数');
+  if (minutes >= source.ttl && req.body.confirm_gap !== true) {
+    fail(400, '同步间隔达到或超过来源有效期，请缩短间隔或确认接受访问中断');
+  }
   const count = db.prepare(`SELECT count(*) AS n FROM source_schedules s
     JOIN resources r ON s.resource_id = r.id WHERE r.space_id = ?`).get(resource.space_id);
   if (!previous && count.n >= 10) fail(429, '每个空间最多启用 10 个定时同步计划');

@@ -142,8 +142,9 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
   }, [data, path, revision]);
 
   useEffect(() => {
-    if (!resource?.agent?.index?.queued) return;
-    const timer = setTimeout(reload, 2000);
+    const index = resource?.agent?.index;
+    if (!index?.queued && !index?.gap) return;
+    const timer = setTimeout(reload, index.queued ? 2000 : 15000);
     return () => clearTimeout(timer);
   }, [resource, reload]);
 

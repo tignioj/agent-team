@@ -38,6 +38,7 @@ function verifyAudience(tenant, grant, config) {
     if (item?.grant_id !== grant.id || !item.can_run) continue;
     try {
       const { index } = executionScope(user, path, item, config);
+      if (index.gap === 'required') fail(409, '配套 Agent 的必需资料不可用，请先核对来源和版本');
       if (index.failed || index.queued) fail(409, '配套 Agent 的资料索引尚未就绪');
       checked++;
     } catch (err) {

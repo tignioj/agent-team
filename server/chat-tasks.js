@@ -6,6 +6,7 @@ import { append, chatFor, checkAgent, members, space } from './chat-access.js';
 import { messagesFor } from './chat-messages.js';
 import { captureInputs } from './evidence.js';
 import { createArtifact } from './artifacts.js';
+import { indexStatus } from './document-access.js';
 import { indexWarning } from '../shared/evidence.ts';
 
 function event(req, key, action) {
@@ -121,6 +122,25 @@ function publish(req, chat, task, latest) {
   return artifact;
 }
 
+// A missing exception may never have matched the query. Recheck every
+// completed step's pinned libraries, not just the final answer's citations.
+function checkCoverage(user, steps) {
+  const seen = new Set();
+  for (const step of steps) {
+    const config = agentConfig(user, step.agent_id, step.version);
+    if (!config) fail(409, '任务所用的 Agent 版本不可用，请重新编排');
+    for (const source of config.sources) {
+      const snapshot = { tenant: user.tenant_id, resource: source.id, version: source.version,
+        shared: Number(!!source.shared_id) };
+      const key = JSON.stringify(snapshot);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const status = indexStatus(snapshot);
+      if (status.gap === 'required') fail(409, indexWarning(status));
+    }
+  }
+}
+
 function update(req) {
   const { body } = req;
   const { chat, task, steps, mine, manage, review } = load(req, body.version);
@@ -153,6 +173,7 @@ function update(req) {
     latest_id = task.source_id;
     step = 0;
   } else if (action === 'approve' && review && status === 'review') {
+    checkCoverage(req.user, steps);
     if (body.name !== undefined) artifact = publish(req, chat, task, latest);
     note = body.note ? requiredText(body.note, '验收说明', 500) : '';
     note_source_id = latest_id;
@@ -174,6 +195,7 @@ async function advance(req, res) {
     if (!next || !['open', 'active'].includes(task.status)) fail(409, '当前无可执行的步骤');
     checkAgent(req, next.agent_id);
     checkVersion(requireResource(req.user, space(req), next.agent_id), next.version);
+    checkCoverage(req.user, steps.slice(0, task.step + 1));
     const config = agentConfig(req.user, next.agent_id, next.version);
     const reader = messagesFor(req);
     const parent = reader.requireMessage(task.latest_id, config.engine === 'model');
@@ -199,6 +221,7 @@ async function advance(req, res) {
     },
     finish({ id, answer, references, warnings }) {
       if (!references.length || warnings.length) fail(409, '证据不足或索引不完整，本步骤未推进。请核实资料和检索词');
+      checkCoverage(req.user, steps.slice(0, task.step));
       const inputs = captureInputs(references, config);
       const reply = append(req, answer, id, true, inputs, parent);
       const status = task.step + 1 === steps.length ? 'review' : 'active';

@@ -18,7 +18,7 @@ function BindDialog({ sources, libraries, space, close, save }) {
   const source = sources.find(s => s.id === key);
   return <Modal title={space ? '绑定知识库' : '绑定数据源'} onClose={close}>
     <Form submitLabel="绑定" onCancel={close} onSave={values =>
-      save(libraries.find(kb => kb.id === library), { source_key: key, share: !!values.share })}>
+      save(libraries.find(kb => kb.id === library), { source_key: key, share: !!values.share, required: !!values.required })}>
       {space ? <>
         <p>{source.kind.toUpperCase()} · {source.name}</p>
         <LibraryPicker libraries={libraries} value={library} select={setLibrary} />
@@ -30,6 +30,8 @@ function BindDialog({ sources, libraries, space, close, save }) {
       {source.allow_share && <label key={key} className="row">
         <input type="checkbox" name="share" />允许随知识库发布到共享空间
       </label>}
+      <label className="row"><input type="checkbox" name="required" defaultChecked />设为必需来源</label>
+      <small className="muted">对已包含这些文档的版本，必需来源失效时只能预览。可选来源失效时仍能生成产物，并标注资料不完整。</small>
       <p className="muted">绑定后可以立即同步或设置定时同步。文档默认仅本空间可见，内容和移除操作由来源系统管理。</p>
     </Form>
   </Modal>;
@@ -51,19 +53,31 @@ function ServerDialog({ libraries, space, close, save }) {
   </Modal>;
 }
 
-function ScheduleDialog({ connection, close, save }) {
+function ScheduleDialog({ connection, ttl, close, save }) {
   const [enabled, setEnabled] = useState(true);
+  const [minutes, setMinutes] = useState(String(connection.minutes ?? Math.min(60, Math.max(5, Math.floor(ttl * 0.8)))));
+  const gap = Number(minutes) - ttl;
+  const next = Date.now() + Number(minutes) * 60000;
   return <Modal title="定时同步" onClose={close}>
     <Form submitLabel={enabled ? '保存计划' : '停止定时同步'} onCancel={close}
-      onSave={values => save(enabled ? Number(values.minutes) : null)}>
+      onSave={values => save(enabled ? Number(values.minutes) : null, !!values.confirm_gap)}>
       {connection.schedule_id && <label className="row">
         <input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} />启用定时同步
       </label>}
       {enabled ? <>
         <label className="field">同步间隔（分钟）
           <input name="minutes" type="number" required min="5" max="10080" step="1"
-            defaultValue={connection.minutes ?? 60} />
+            value={minutes} onChange={e => setMinutes(e.target.value)} />
         </label>
+        <div className="small-text muted">来源有效期 {ttl} 分钟
+          {connection.expires_at > Date.now() && ' · 当前快照有效至 ' + formatTime(connection.expires_at)}
+          {Number(minutes) >= 5 && Number(minutes) <= 10080 && ' · 保存后预计首次同步 ' + formatTime(next)}</div>
+        {gap >= 0 ? <>
+          <p className="error" role="alert">{gap > 0 ? '每轮至少有 ' + gap + ' 分钟无法访问来源资料。' : '同步间隔与有效期相同，资料到期时将暂停访问。'}
+            {ttl <= 5 ? '最短同步间隔为 5 分钟，请考虑使用更长有效期的来源。' : '建议缩短间隔，为排队与重试留出时间。'}</p>
+          <label className="row"><input type="checkbox" required name="confirm_gap" key={minutes} />我接受资料到期后暂时无法访问</label>
+        </> : connection.expires_at > Date.now() && connection.expires_at <= next &&
+          <p className="muted">首次定时同步前，当前资料会过期。保存后可点「立即同步」。</p>}
         <p className="muted">首次任务会在一个间隔后执行。计划使用你的空间管理权限运行，退出登录后仍然有效。转让空间、失去管理权限或停用账号会停止计划。</p>
       </> : <p className="muted">停止后可以手动同步。已有快照按原时效到期，正在运行的定时任务无法写入。</p>}
     </Form>
@@ -99,7 +113,7 @@ function TokenDialog({ resource, close, issue, server }) {
   </Modal>;
 }
 
-function ConnectionRow({ conn, source, libraryName, busy, sync, schedule, disconnect }) {
+function ConnectionRow({ conn, source, libraryName, busy, sync, schedule, requirement, disconnect }) {
   const valid = conn.expires_at > Date.now();
   const running = busy === conn.id || conn.syncing_until > Date.now();
   const available = conn.available && !source?.needs_token;
@@ -107,7 +121,7 @@ function ConnectionRow({ conn, source, libraryName, busy, sync, schedule, discon
     <div>
       <strong>{source ? source.kind.toUpperCase() + ' · ' + source.name : conn.source_key}
         {libraryName && ' → ' + libraryName}</strong>
-      <p className="muted small-text">{conn.share ? '跟随知识库授权' : '仅本空间'} · {conn.document_count} 份文档
+      <p className="muted small-text">{conn.required ? '必需来源' : '可选来源'} · {conn.share ? '跟随知识库授权' : '仅本空间'} · {conn.document_count} 份文档
         {conn.synced_at && ' · 上次同步 ' + formatTime(conn.synced_at)}</p>
       <small className={valid || conn.expires_at === null ? 'muted' : 'red-text'}>
         {source?.needs_token ? '请在空间数据源中更新凭据' : !available ? '无法匹配原来源，请重新接入后断开旧绑定' :
@@ -116,12 +130,14 @@ function ConnectionRow({ conn, source, libraryName, busy, sync, schedule, discon
       {conn.schedule_id && <p className="small-text muted">每 {conn.minutes} 分钟
         {!!conn.failures && ' · 连续失败 ' + conn.failures + ' 次'}
         {!running && ' · ' + (conn.failures ? '重试 ' : '下次 ') + formatTime(conn.next_at)}</p>}
+      {conn.minutes >= source?.ttl_minutes && <small className="red-text">同步间隔达到或超过有效期，资料会暂时中断。</small>}
     </div>
     <div className="row">
       <button className="btn small" disabled={!available || !!busy || running} onClick={sync}>
         <RefreshCw className={running ? 'spin' : ''} />立即同步</button>
       <button className="btn small" disabled={!available && !conn.schedule_id} onClick={schedule}>
         <Clock3 />{conn.schedule_id ? '调整计划' : '定时同步'}</button>
+      <button className="text-btn" onClick={requirement}>{conn.required ? '设为可选' : '设为必需'}</button>
       <button className="text-btn red-text" onClick={disconnect}>断开</button>
     </div>
   </div>;
@@ -153,7 +169,7 @@ export default function Connectors({ space, resource, context, reload, notify })
   }, [url, space, resource, revision]);
 
   useEffect(() => {
-    if (modal || busy || !data?.connections?.some(c => c.schedule_id || c.syncing_until > Date.now())) return;
+    if (modal || busy || !data?.connections?.some(c => c.schedule_id || c.syncing_until > Date.now() || c.expires_at > Date.now())) return;
     const timer = setTimeout(reloadLibrary, 30_000);
     return () => clearTimeout(timer);
   }, [data, modal, busy, reloadLibrary]);
@@ -223,7 +239,9 @@ export default function Connectors({ space, resource, context, reload, notify })
         const kb = byId.get(conn.resource_id);
         return <ConnectionRow key={conn.id} conn={conn} busy={busy} libraryName={space && kb.name}
           source={sources.find(s => s.id === conn.source_key)} sync={() => sync(kb, conn)}
-          schedule={() => setModal({ type: 'schedule', kb, connection: conn })}
+          schedule={() => setModal({ type: 'schedule', kb, connection: conn,
+            ttl: sources.find(s => s.id === conn.source_key)?.ttl_minutes })}
+          requirement={() => setModal({ type: 'requirement', kb, connection: conn })}
           disconnect={() => confirm(kb, '断开数据源', '/connectors/' + conn.id,
             '此来源的所有文档会从「' + kb.name + '」移除，历史和共享版本也无法访问。')} />;
       })}
@@ -267,9 +285,17 @@ export default function Connectors({ space, resource, context, reload, notify })
       await mutate(kb, '/connectors', fields);
       done('已绑定，请执行首次同步');
     }} />}
-    {modal?.type === 'schedule' && <ScheduleDialog connection={modal.connection} close={close} save={async minutes => {
+    {modal?.type === 'requirement' && <Confirm title={modal.connection.required ? '设为可选来源' : '设为必需来源'}
+      message={'「' + modal.kb.name + '」中包含此来源资料的版本都会受影响。' + (modal.connection.required
+        ? '来源失效时，Agent 仍可基于剩余资料生成产物，并附上提示。' : '来源失效时，将暂停生成正式产物和验收相关任务。')}
+      confirmLabel={modal.connection.required ? '设为可选' : '设为必需'} onClose={close} onConfirm={async () => {
+        const { id, required, policy_version } = modal.connection;
+        await mutate(modal.kb, '/connectors/' + id + '/requirement', { required: !required, policy_version }, 'PUT');
+        done(required ? '已设为可选来源' : '已设为必需来源');
+      }} />}
+    {modal?.type === 'schedule' && <ScheduleDialog connection={modal.connection} ttl={modal.ttl} close={close} save={async (minutes, confirm_gap) => {
       const { id, schedule_id } = modal.connection;
-      await mutate(modal.kb, '/connectors/' + id + '/schedule', { minutes, schedule_id }, minutes === null ? 'DELETE' : 'PUT');
+      await mutate(modal.kb, '/connectors/' + id + '/schedule', { minutes, schedule_id, confirm_gap }, minutes === null ? 'DELETE' : 'PUT');
       done(minutes === null ? '已停止定时同步' : '已保存同步计划');
     }} />}
     {modal?.type === 'server' && <ServerDialog libraries={modal.libraries} {...{ space, close }} save={async (kb, fields) => {

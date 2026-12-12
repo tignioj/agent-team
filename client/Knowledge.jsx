@@ -6,6 +6,7 @@ import {
 import { api, Confirm, Empty, formatTime, Modal } from './ui.jsx';
 import Connectors from './Connectors.jsx';
 import DocumentEditor, { fileSize } from './DocumentEditor.jsx';
+import { coverageNotice, indexWarning } from '../shared/evidence.ts';
 import './knowledge.css';
 
 function Highlight({ text, term, offset, markRef }) {
@@ -69,7 +70,7 @@ function SearchPanel({ url, documents, canRead, open }) {
       <button className="btn primary" disabled={!value.trim()}>检索</button>
     </form>
     {mode === 'hybrid' && <p className="muted small-text">结合原句和词组排序，优先展示不同文档。型号和数字需完整匹配。</p>}
-    {response?.index && <p className="muted small-text">仅检索已就绪的资料，{response.index.queued} 篇排队，{response.index.failed} 篇失败。</p>}
+    {response?.index && <p role="status" className="muted small-text">{indexWarning(response.index)}{coverageNotice(response.index)}</p>}
     {response?.truncated && <p className="muted small-text">已对前 512 个候选片段排序，可添加更具体的关键词。</p>}
     {!request ? <p className="muted">检索范围为当前版本中已完成索引的可见文档。</p>
       : error ? <p className="error" role="alert">{error}</p>

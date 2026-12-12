@@ -254,6 +254,7 @@ export function executionScope(user, path, resource, config) {
       version: source.version, shared: Number(!!source.path.shared_id) });
     index.queued += status.queued;
     index.failed += status.failed;
+    if (status.gap && index.gap !== 'required') index.gap = status.gap;
   }
   if (config.engine === 'model') {
     if (caps.some(p => !p.allow_model) || sources.some(s => !policy(user.tenant_id, s.space).allow_model)) {

@@ -6,7 +6,7 @@ import { Citations } from './Citations.jsx';
 import { SkillBindings } from './SkillBindings.jsx';
 import { AgentTools, ToolBindings } from './Tools.jsx';
 import { useConversation } from './Conversations.jsx';
-import { indexWarning } from '../shared/evidence.ts';
+import { coverageNotice, indexWarning } from '../shared/evidence.ts';
 import { providerName } from './Sandbox.jsx';
 import { SandboxOutput, useSandboxFiles } from './SandboxFiles.jsx';
 import './agents.css';
@@ -219,6 +219,7 @@ export default function AgentConsole({ resource, context, space, history, openAr
           }}>{mode ? '沙箱执行' : '知识库问答'}</button>)}
       </div>}
       {!sandbox && indexWarning(agent.index) && <p role="status" className="muted">{indexWarning(agent.index)}</p>}
+      {!sandbox && coverageNotice(agent.index) && <p role="status" className="muted">{coverageNotice(agent.index)}</p>}
       {!sandbox && conversation.panel}
       <form key={sandbox ? 'sandbox' : 'knowledge'} className="agent-run stack" onSubmit={execute}>
         {sandbox ? <>
@@ -250,7 +251,7 @@ export default function AgentConsole({ resource, context, space, history, openAr
         <div className="agent-output row">
           {sharedOutput && <label className="field">输出方式<select value={output} onChange={e => setOutput(e.target.value)}>
             <option value="preview">仅预览</option>
-            {space.role !== 'viewer' && agent.outputs.map(kind => <option key={kind} value={kind}>{outputLabels[kind]}</option>)}
+            {space.role !== 'viewer' && agent.outputs.map(kind => <option key={kind} disabled={!!indexWarning(agent.index)} value={kind}>{outputLabels[kind]}</option>)}
           </select></label>}
           {sharedOutput && output !== 'preview' && <label className="field">保存到「{space.name}」<input name="name" maxLength={80} required placeholder="产物名称" /></label>}
           <button className="btn primary" disabled={busy || (sandbox ? files.disabled : conversation.disabled)}><Play />{busy ? '正在运行…' : sandbox ? '在沙箱执行' : '运行 Agent'}</button>

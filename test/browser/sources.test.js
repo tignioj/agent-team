@@ -29,13 +29,26 @@ test('空间管理员通过界面接入 API 与远程 MCP、绑定知识库、�
   const row = page.locator('.list-item').filter({ hasText: '远程手册' });
   await button(row, '绑定知识库').click();
   assert.equal(await dialog.getByLabel('知识库').inputValue(), kb.id);
+  assert.ok(await dialog.getByLabel('设为必需来源').isChecked());
   await button(dialog, '绑定').click();
+  await button(page, '设为可选').click();
+  await button(dialog, '设为可选').click();
+  await button(page, '设为必需').waitFor();
   await button(page, '定时同步').click();
+  await dialog.getByLabel(/同步间隔/).fill('100');
+  await dialog.getByText(/每轮至少有 10 分钟/).waitFor();
+  await button(dialog, '保存计划').click();
+  assert.equal((await api(owner, 'GET', root + '/sources')).connections[0].schedule_id, null);
+  await dialog.getByLabel(/我接受资料到期/).check();
+  await dialog.getByLabel(/同步间隔/).fill('120');
+  assert.equal(await dialog.getByLabel(/我接受资料到期/).isChecked(), false);
+  await dialog.getByLabel(/同步间隔/).fill('60');
   await button(dialog, '保存计划').click();
   await button(page, '调整计划').waitFor();
   await page.goto(await restart());
   await navigation.click();
   await button(page, '调整计划').waitFor();
+  await button(page, '设为必需').waitFor();
   assert.ok((await api(owner, 'GET', root + '/sources')).sources.every(s => s.has_token && !s.needs_token));
 
   await button(page, '创建 MCP Server').click();

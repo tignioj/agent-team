@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS data_connections (
   source_key TEXT NOT NULL,
   source_ref TEXT NOT NULL,
   share INTEGER NOT NULL CHECK (share IN (0, 1)),
+  required INTEGER NOT NULL DEFAULT 1 CHECK(required IN (0,1)),
+  policy_version INTEGER NOT NULL DEFAULT 1,
   synced_at INTEGER,
   syncing_until INTEGER,
   sync_id TEXT,
@@ -47,6 +49,7 @@ CREATE TABLE IF NOT EXISTS imported_documents (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS active_import ON imported_documents(connection_id, source_hash)
   WHERE retired = 0;
+CREATE INDEX IF NOT EXISTS imports_by_binding ON imported_documents(connection_id, document_id);
 
 CREATE TABLE IF NOT EXISTS mcp_endpoints (
   id TEXT PRIMARY KEY,

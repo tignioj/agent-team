@@ -29,6 +29,8 @@ export function initialize() {
       return true;
     }
     addColumn('resources', 'deleted_at', 'TEXT');
+    addColumn('data_connections', 'required', 'INTEGER NOT NULL DEFAULT 1 CHECK(required IN (0,1))');
+    addColumn('data_connections', 'policy_version', 'INTEGER NOT NULL DEFAULT 1');
     if (legacyConnections) upgradeSources();
     db.exec('CREATE INDEX IF NOT EXISTS local_resource_order ON resources(tenant_id,space_id,updated_at) WHERE deleted_at IS NULL');
     addColumn('spaces', 'recovery_by', 'TEXT REFERENCES users(id)');

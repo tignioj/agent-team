@@ -34,7 +34,7 @@ function management(user, path, libraries) {
   const sources = listSources(user, path.space_id);
   const byId = new Map(sources.map(s => [s.id, s]));
   const endpoints = endpointsFor(user, path, ids, true);
-  const connections = db.prepare(`SELECT c.id, c.resource_id, source_key, source_ref, share, synced_at, expires_at,
+  const connections = db.prepare(`SELECT c.id, c.resource_id, source_key, source_ref, share, required, policy_version, synced_at, expires_at,
       s.id AS schedule_id, s.minutes, s.next_at, s.failures,
       syncing_until, (SELECT count(*) FROM imported_documents i
         WHERE i.connection_id = c.id AND i.retired = 0) AS document_count
@@ -42,7 +42,7 @@ function management(user, path, libraries) {
     WHERE c.tenant_id = ? AND c.resource_id IN (SELECT value FROM json_each(?)) AND disconnected = 0`)
     .all(user.tenant_id, ids).map(({ source_ref, ...item }) => {
       const source = byId.get(item.source_key);
-      return { ...item, available: !!source && !source.needs_token && String(source.version) === source_ref };
+      return { ...item, required: !!item.required, available: !!source && !source.needs_token && String(source.version) === source_ref };
     });
   const grants = db.prepare(`SELECT DISTINCT g.resource_id, g.shared_id, h.name AS shared_name
     FROM grants g JOIN hubs h ON h.id = g.shared_id JOIN participation p ON p.hub_id = g.shared_id
@@ -73,13 +73,16 @@ function createConnection(req) {
   const { resource, event } = access(req);
   const source = resolveSource(req.user.tenant_id, resource.space_id, req.body.source_key);
   const share = req.body.share === true;
+  const { required = true } = req.body;
+  if (typeof required !== 'boolean') fail(400, '请选择是否为必需来源');
   if (share && !source.allow_share) fail(403, '此数据源仅供本空间使用');
   const connectionId = id();
   const result = db.prepare(`INSERT OR IGNORE INTO data_connections
-    (id, tenant_id, resource_id, source_key, source_ref, share) VALUES (?, ?, ?, ?, ?, ?)`)
-    .run(connectionId, req.user.tenant_id, resource.id, source.id, source.ref, Number(share));
+    (id, tenant_id, resource_id, source_key, source_ref, share, required) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .run(connectionId, req.user.tenant_id, resource.id, source.id, source.ref, Number(share), Number(required));
   if (!result.changes) fail(409, '此数据源已接入');
-  audit(req, 'source.create', { ...event, target_id: connectionId, detail: share ? '可随知识库共享' : '仅本空间' });
+  audit(req, 'source.create', { ...event, target_id: connectionId,
+    detail: (share ? '可随知识库共享' : '仅本空间') + (required ? ' · 必需' : ' · 可选') });
   return { id: connectionId };
 }
 
@@ -98,6 +101,17 @@ function disconnect(req) {
   db.prepare('UPDATE data_connections SET disconnected = 1, expires_at = 0 WHERE id = ?').run(connection.id);
   audit(req, 'source.disconnect', { ...event, version: result.version });
   return result;
+}
+
+function setRequirement(req) {
+  const { connection, event } = connectionFor(req);
+  const { required, policy_version } = req.body;
+  if (typeof required !== 'boolean') fail(400, '请选择是否为必需来源');
+  checkVersion({ version: connection.policy_version }, policy_version);
+  db.prepare('UPDATE data_connections SET required=?, policy_version=policy_version+1 WHERE id=?')
+    .run(Number(required), connection.id);
+  audit(req, 'source.requirement', { ...event, detail: required ? '设为必需来源' : '设为可选来源' });
+  return { required, policy_version: policy_version + 1 };
 }
 
 async function sync(req, res) {
@@ -175,6 +189,7 @@ export default function registerConnectors(app) {
   const base = '/api/resources/:id/connectors';
   app.get(base, route(overview));
   app.post(base, route(createConnection));
+  app.put(base + '/:connectionId/requirement', route(setRequirement));
   app.post(base + '/:connectionId/sync', rateLimit({
     windowMs: 60_000, limit: 15, message: { error: '同步请求过于频繁' },
   }), sync);

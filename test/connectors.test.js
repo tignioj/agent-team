@@ -188,7 +188,11 @@ test('同步受控来源和发布只读 MCP 服务', async t => {
     assert.deepEqual((await call(here, 'GET', search)).results, []);
     await call(there, 'GET', read, null, 404);
     await call(there, 'GET', download, null, 403);
-    assert.equal((await call(there, 'POST', runs, request)).artifact, null);
+    assert.match((await call(there, 'POST', runs, request, 409)).error, /必需资料/);
+    const preview = await call(there, 'POST', runs, { ...request, output: 'preview' });
+    assert.equal(preview.artifact, null);
+    assert.equal(preview.references.length, 0);
+    assert.match(preview.warnings[0], /必需资料/);
     await call(here, 'POST', connect + '/sync', { ...local, version: 2 });
     await call(there, 'GET', read);
     const { createApp } = await import('../server/app.js');

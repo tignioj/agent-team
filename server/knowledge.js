@@ -219,7 +219,7 @@ export function search(req) {
   const results = rankPassages(rows.slice(0, 512), q, terms, chunkSize);
   audit(req, 'document.search', event);
   const status = indexStatus(params);
-  return { results, version: params.version, ...(status.failed || status.queued ? { index: status } : {}),
+  return { results, version: params.version, ...(status.failed || status.queued || status.gap ? { index: status } : {}),
     ...(rows.length > 512 && { truncated: true }) };
 }
 
