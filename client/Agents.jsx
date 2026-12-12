@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useState } from 'react';
 import { BookOpen, Bot, Box, ChevronRight, History, Play, Plus, ShieldCheck } from 'lucide-react';
 import { api, Confirm, formatTime } from './ui.jsx';
 import Report from './Report.jsx';
+import FirstAnswer from './FirstAnswer.jsx';
 import { Citations } from './Citations.jsx';
 import { SkillBindings } from './SkillBindings.jsx';
 import { AgentTools, ToolBindings } from './Tools.jsx';
@@ -17,11 +18,12 @@ const statuses = { completed: '已完成', failed: '失败', running: '运行中
 const stages = { plan: '提取关键词', search: '检索资料', generate: '模型生成', sandbox: '沙箱执行' };
 const keyFor = source => source.id + '/' + (source.shared_id ?? '');
 
-export function AgentFields({ context, resource }) {
+export function AgentFields({ context, resource, initialSource, onReady, createLibrary }) {
   const original = resource?.agent?.config;
   const [options, setOptions] = useState(null);
   const [error, setError] = useState('');
-  const [config, setConfig] = useState(original ?? { engine: 'local', instructions: '', outputs: [], sources: [], skill: null, max_results: 5, search_mode: 'hybrid' });
+  const [config, setConfig] = useState(original ?? { engine: 'local', instructions: '', outputs: [],
+    sources: initialSource ? [initialSource] : [], skill: null, max_results: 5, search_mode: 'hybrid' });
   const change = values => setConfig(c => ({ ...c, ...values }));
   useEffect(() => {
     let active = true;
@@ -32,17 +34,27 @@ export function AgentFields({ context, resource }) {
   }, [context.space_id]);
 
   function update(source, patch) {
-    const other = config.sources.filter(item => item.id !== source.id);
-    if (patch) {
-      const { id, shared_id, version } = source;
-      other.push({ id, shared_id, version, mode: 'search', ...patch });
-    }
-    change({ sources: other });
+    const { id, shared_id, version } = source;
+    const sources = config.sources.slice();
+    const index = sources.findIndex(item => item.id === id);
+    if (patch) sources[index < 0 ? sources.length : index] = { id, shared_id, version, mode: 'search', ...patch };
+    else if (index >= 0) sources.splice(index, 1);
+    change({ sources });
   }
+  const canScript = !!options?.sandbox && resource?.limits?.allow_script !== false;
+  const ready = !!options && (canScript || config.sources.length > 0) && config.sources.every(ref =>
+    options.sources.some(s => keyFor(s) === keyFor(ref) && (ref.shared_id ? s.version === ref.version : s.version >= ref.version)
+      && (ref.mode !== 'read' || s.can_read)));
+  useLayoutEffect(() => { onReady(ready); }, [ready, onReady]);
   if (error) return <p className="error">{error}</p>;
   if (!options) return <p className="muted">正在加载可用能力…</p>;
+  if (!resource && !options.sources.length && !canScript) return <section className="source-picker stack">
+    <strong>先准备一份可检索的资料</strong>
+    <p className="muted">新建知识库并添加文档，或请管理员授予已有知识库的检索权限。接入沙箱后也可以创建脚本 Agent。</p>
+    {createLibrary && <div className="row"><button type="button" className="btn" onClick={createLibrary}>
+      <BookOpen />先建知识库</button></div>}
+  </section>;
   const missing = config.sources.filter(item => !options.sources.some(s => keyFor(s) === keyFor(item)));
-  const canScript = options.sandbox && resource?.limits?.allow_script !== false;
   const scriptsOnly = canScript && !config.sources.length;
   const localScript = scriptsOnly && config.engine === 'local';
   const saved = localScript ? { ...config, skill: null, skills: undefined } : config;
@@ -67,7 +79,9 @@ export function AgentFields({ context, resource }) {
     <section className="source-picker">
       <div className="row between"><strong>知识库与操作</strong><small className="muted">已选 {config.sources.length} / 5</small></div>
       <p className="muted small-text">绑定指定版本。共享运行时，调用者还需获得同一共享空间内相应版本的授权。</p>
-      {!options.sources.length && !canScript && <p className="muted">请先创建知识库或获取检索权限。</p>}
+      {!config.sources.length && !canScript && <p className="muted">请选择至少一个可检索的知识库。</p>}
+      {!ready && !!config.sources.length && <p className="red-text" role="status">
+        请更新已变更的共享版本、调整原文权限或取消不可用的绑定。</p>}
       {missing.map((ref, i) => <div className="row between" key={ref.id}>
         <span className="red-text">原知识库 {i + 1} 不可用</span>
         <button className="text-btn" type="button" onClick={() => update(ref, null)}>取消绑定</button>
@@ -105,7 +119,7 @@ export function AgentFields({ context, resource }) {
   </>;
 }
 
-export default function AgentConsole({ resource, context, space, history, openArtifact }) {
+export default function AgentConsole({ resource, context, space, history, openArtifact, guided }) {
   const { agent } = resource;
   const [scriptMode, setScriptMode] = useState(false);
   const [session, setSession] = useState(null);
@@ -198,6 +212,10 @@ export default function AgentConsole({ resource, context, space, history, openAr
     finally { setBusy(false); }
   }
   return <div className="agent-board stack">
+    {guided && ready && !sandbox && !result && !runs.length && <FirstAnswer step={3}>
+      <p>{agent.engine === 'local' ? '输入文档中出现的关键词，点击「运行 Agent」。' : '填写任务说明，核对发送范围后确认运行。'}
+        在回答下方查看引用。有原文权限时，可点击「定位原文」核对具体段落。</p>
+    </FirstAnswer>}
     {resource.content && <p className="agent-text">{resource.content}</p>}
     {agent && <div className="agent-abilities row">
       <span className="badge"><Bot size={14} />{agent.engine === 'local' && !agent.sources_count ? 'Python 3' : engines[agent.engine]}</span>

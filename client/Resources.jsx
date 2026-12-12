@@ -7,6 +7,7 @@ import { api, Confirm, Empty, Form, formatTime, Modal, PageHeader } from './ui.j
 import Drafts from './Drafts.jsx';
 import Permissions from './Permissions.jsx';
 import Knowledge from './Knowledge.jsx';
+import FirstAnswer from './FirstAnswer.jsx';
 import Report from './Report.jsx';
 import TableInsight from './TableInsight.jsx';
 import AgentConsole, { AgentFields } from './Agents.jsx';
@@ -23,8 +24,9 @@ function ResourceIcon({ kind }) {
   return <span className={'resource-icon ' + kind}><Icon size={19} /></span>;
 }
 
-function Editor({ resource, createKb, createAgent, context, onClose, onSave }) {
+function Editor({ resource, createKb, createAgent, initialSource, suggestedName, createLibrary, context, onClose, onSave }) {
   const [kind, setKind] = useState(resource?.kind || (createAgent ? 'agent' : 'kb'));
+  const [ready, setReady] = useState(false);
   const kb = kind === 'kb';
   const shared = !!context.shared_id;
   const agent = kind === 'agent';
@@ -44,14 +46,15 @@ function Editor({ resource, createKb, createAgent, context, onClose, onSave }) {
   }
   const editingName = kb && !shared && (createKb || !!resource);
   return <Modal title={title} wide={!createKb} onClose={onClose}>
-    <Form onSave={save} submitLabel={!resource ? (kb ? '创建知识库' : agent ? '创建 Agent' : '创建资源') : shared ? '提交审核' : '保存新版本'} onCancel={onClose}>
+    <Form onSave={save} disabled={configure && !ready}
+      submitLabel={!resource ? (kb ? '创建知识库' : agent ? '创建 Agent' : '创建资源') : shared ? '提交审核' : '保存新版本'} onCancel={onClose}>
       {editingName ? <>
         <label className="field">知识库名称<input name="name" autoFocus maxLength="80" defaultValue={resource?.name}
           placeholder="例如，产品使用手册" required /></label>
         {resource && <p className="muted small-text">名称和简介随版本保存。更新共享版本后，其他空间才能看到改动。</p>}
       </> : !resource ? <div className={createAgent ? undefined : 'form-grid'}>
-        <label className="field">资源名称<input name="name" autoFocus maxLength="80" placeholder="输入名称" required /></label>
-        {!createAgent && <label className="field">资源类型<select value={kind} onChange={e => setKind(e.target.value)}>
+        <label className="field">资源名称<input name="name" autoFocus maxLength="80" defaultValue={suggestedName} placeholder="输入名称" required /></label>
+        {!createAgent && <label className="field">资源类型<select value={kind} onChange={e => { setKind(e.target.value); setReady(false); }}>
           {Object.entries(kinds).map(([kind, [name]]) => <option key={kind} value={kind}>{name}</option>)}
         </select></label>}
       </div> : <p className="muted">{resource.name} · 基于 v{resource.version}{shared && '，由来源空间审核后生效'}</p>}
@@ -59,7 +62,7 @@ function Editor({ resource, createKb, createAgent, context, onClose, onSave }) {
         <textarea key={kind} name="content" rows={kb ? 5 : agent ? 2 : 10} maxLength="65536"
           autoFocus={!!resource && !editingName} defaultValue={resource?.content}
           placeholder={kb ? '介绍资料范围和使用场景' : agent ? '说明适用场景，请勿填写密钥' : kind === 'app' ? '输入可供检索、分组和统计的文本资料' : '输入文本或 Markdown'} /></label>
-      {configure && <AgentFields {...{ context, resource }} />}
+      {configure && <AgentFields {...{ context, resource, initialSource, createLibrary }} onReady={setReady} />}
       {agent && !configure && <p className="muted small-text">当前只能更改简介，原有执行配置将保留。</p>}
       {kb && <p className="muted small-text">简介对有权访问知识库的成员可见。{!resource && '创建后可导入文本、PDF、Word 或 Excel 文档。'}</p>}
     </Form>
@@ -107,6 +110,7 @@ function Exports({ resource, context, notify }) {
 }
 
 function Detail({ selection, context, data, hubs, notify, back, openHubs, space, openArtifact }) {
+  const [seed, setSeed] = useState(null);
   const [tab, setTab] = useState(selection.tab);
   const [revision, setRevision] = useState(0);
   const [version, setVersion] = useState('');
@@ -199,10 +203,14 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
         {resource.table && <TableInsight table={resource.table} {...{ resource, context }} />}
         {kb ? <>
           {expanded && !!resource.content && <pre className="resource-content kb-description">{resource.content}</pre>}
-          <Knowledge {...{ resource, context, reload, notify }} />
+          <Knowledge {...{ resource, context, reload, notify }} guided={selection.guided}
+            createAgent={space.role !== 'viewer' && resource.can_search ? () => setSeed({
+              name: resource.name, source: { id: resource.id, version: resource.version,
+                shared_id: context.shared_id ?? null, mode: 'search' },
+            }) : null} />
         </> : resource.kind === 'agent'
           ? <AgentConsole key={[resource.id, resource.version, resource.agent?.sandbox?.version].join(':')}
-              {...{ resource, context, space, openArtifact }} history={!!version} />
+              {...{ resource, context, space, openArtifact }} history={!!version} guided={selection.guided} />
           : resource.kind === 'app'
             ? <Apps key={resource.id + ':' + resource.version} {...{ resource, context, notify }} />
             : <Report content={resource.content} />}
@@ -210,6 +218,13 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
       </div>}
       {current === 'permissions' && <Permissions {...{ resource, data, hubs, reload, notify, openHubs }} />}
       {current === 'drafts' && <Drafts {...{ resource, context, reload, notify }} />}
+      {seed && space.role !== 'viewer' && resource.can_search && <Editor createAgent initialSource={seed.source}
+        suggestedName={seed.name.slice(0, 76).toWellFormed() + '问答'} context={{ space_id: space.id }}
+        onClose={() => setSeed(null)} onSave={result => {
+          setSeed(null);
+          openArtifact(result.id, true);
+          notify('已在「' + space.name + '」创建问答 Agent');
+        }} />}
       {deleting && <Confirm title="删除知识库" confirmLabel="删除知识库"
         message={'确认删除「' + deleting.name + '」？所有版本和文档都将无法访问，相关共享授权也会撤回。'}
         onClose={() => setDeleting(null)} onConfirm={async () => {
@@ -270,9 +285,10 @@ export default function Resources({ data, space, sharedId, setSharedId, openHubs
 
   if (selection) return <Detail key={selection.id} {...{ selection, data, hubs, notify, openHubs, space }}
     context={selection.local ? { space_id: space.id } : context}
-    openArtifact={id => setSelection({ id, tab: 'content', local: true })}
+    openArtifact={(id, guided = false) => setSelection({ id, tab: 'content', local: true, guided })}
     back={() => { setRows(null); setSelection(null); }} />;
   const filtered = rows?.items;
+  const empty = canCreate && !kind && !search.trim() && !pages.length && !error && filtered?.length === 0;
   return <>
     <PageHeader title="资源库" description={sharedId ? '查看当前空间有权访问的共享版本。' : '管理本空间的知识库、Agent 和产物。'}>
       {canCreate && <>
@@ -285,7 +301,13 @@ export default function Resources({ data, space, sharedId, setSharedId, openHubs
       <button className={!sharedId ? 'active' : ''} onClick={() => setSharedId('')}>本空间</button>
       <button className={sharedId ? 'active' : ''} onClick={() => hubs.length ? setSharedId(hubs[0].id) : openHubs()}>共享资源</button>
     </div>
-    <div className="panel">
+    {empty ? <div className="panel starter-library">
+      <FirstAnswer step={0}>
+        <div><h3>从第一份资料开始</h3>
+          <p>准备一份常见问题或产品手册。添加到知识库后，用本地摘录试问，点击引用核对原文。</p></div>
+        <button className="btn primary" onClick={() => setCreating('kb')}>开始创建<ChevronRight /></button>
+      </FirstAnswer>
+    </div> : <div className="panel">
       <div className="toolbar">
         {sharedId && <select aria-label="选择共享空间" value={sharedId} onChange={e => setSharedId(e.target.value)}>
           {hubs.map(h => <option value={h.id} key={h.id}>{h.name}</option>)}
@@ -327,11 +349,12 @@ export default function Resources({ data, space, sharedId, setSharedId, openHubs
         <span className="muted">第 {pages.length + 1} 页</span>
         <button className="btn small" disabled={!rows.next} onClick={() => setPages([...pages, rows.next])}>下一页</button>
       </div>}
-    </div>
+    </div>}
     {!sharedId && space.role === 'owner' && <Deployments space={space} notify={notify} />}
-    {creating && canCreate && <Editor createAgent={creating === 'agent'} createKb={creating === 'kb'} context={context} onClose={() => setCreating(false)} onSave={(result, type) => {
+    {creating && canCreate && <Editor key={creating} createAgent={creating === 'agent'} createKb={creating === 'kb'}
+      createLibrary={() => setCreating('kb')} context={context} onClose={() => setCreating(false)} onSave={(result, type) => {
       setCreating(false);
-      setSelection({ id: result.id, tab: 'content' });
+      setSelection({ id: result.id, tab: 'content', guided: type === 'kb' });
       notify(type === 'kb' ? '已创建知识库' : type === 'agent' ? '已创建 Agent' : '已创建资源');
     }} />}
   </>;

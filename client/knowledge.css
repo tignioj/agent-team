@@ -67,3 +67,35 @@
   .kb-status { grid-column: 1 / 3; flex-wrap: wrap; }
   .kb-actions { grid-row: 2; }
 }
+
+.first-answer { padding: 19px 22px; background: #f0f8f5; color: #284a40; border-radius: 10px; }
+.first-answer ol {
+  display: flex; align-items: center; padding: 0; margin: 0; gap: 13px; list-style: none;
+  color: #607570; font-size: 13px;
+}
+.first-answer li { display: flex; gap: 8px; align-items: center; white-space: nowrap; }
+.first-answer li:not(:last-child) { flex: 1; }
+.first-answer li:not(:last-child)::after { content: ""; height: 1px; flex: 1; margin-left: 6px; background: #c6ddd5; }
+.first-answer li > span { display: inline-grid; place-items: center; background: #dfede8; width: 24px; height: 24px; border-radius: 50%; }
+.first-answer li[aria-current] { color: var(--accent); font-weight: 600; }
+.first-answer li[aria-current] > span { background: var(--accent); color: white; }
+.first-answer li.finished > span { color: var(--accent); background: #d3ede4; }
+.first-answer-body { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 15px; }
+.first-answer-body p { font-size: 13px; line-height: 1.7; }
+.first-answer-body > div { flex: 1 1 260px; }
+.first-answer-body h3 { margin-bottom: 5px; }
+.panel > .first-answer { margin: 0 19px 18px; }
+.starter-library { padding: 10px; }
+.starter-library > .first-answer { margin: 0; padding: clamp(18px, 4vw, 42px); }
+.starter-library .first-answer-body { margin-top: 28px; }
+.starter-library h3 { font-size: 20px; }
+.kb-agent-link { flex-wrap: wrap; border-top: 1px solid var(--line); padding: 14px 20px; }
+@media (max-width: 740px) {
+  .first-answer { padding: 15px; }
+  .first-answer ol { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 12px; }
+  .first-answer li { white-space: normal; gap: 5px; }
+  .first-answer li:not(:last-child)::after { display: none; }
+  .first-answer li > span { flex: none; width: 20px; height: 20px; }
+  .panel > .first-answer { margin: 0 12px 14px; }
+  .starter-library > .first-answer { margin: 0; }
+}

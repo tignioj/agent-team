@@ -99,12 +99,12 @@ export function Confirm({ title, message, onClose, onConfirm, confirmLabel = '�
   </Modal>;
 }
 
-export function Form({ onSave, submitLabel, onCancel, children }) {
+export function Form({ onSave, submitLabel, onCancel, children, disabled = false }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   async function submit(event) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || disabled) return;
     setBusy(true);
     setError('');
     try {
@@ -122,7 +122,7 @@ export function Form({ onSave, submitLabel, onCancel, children }) {
     </div>
     <div className="modal-actions">
       {onCancel && <button className="btn" type="button" onClick={onCancel}>取消</button>}
-      <button className="btn primary" disabled={busy}>{busy ? '正在提交…' : submitLabel}</button>
+      <button className="btn primary" disabled={busy || disabled}>{busy ? '正在提交…' : submitLabel}</button>
     </div>
   </form>;
 }

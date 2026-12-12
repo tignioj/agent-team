@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Download, FilePlus2, FileText, Files, LoaderCircle, LockKeyhole, Pencil, RefreshCw,
+  Bot, Download, FilePlus2, FileText, Files, LoaderCircle, LockKeyhole, Pencil, RefreshCw,
   Plug, Search, Trash2, Upload,
 } from 'lucide-react';
 import { api, Confirm, Empty, formatTime, Modal } from './ui.jsx';
 import Connectors from './Connectors.jsx';
 import DocumentEditor, { fileSize } from './DocumentEditor.jsx';
+import FirstAnswer from './FirstAnswer.jsx';
 import { coverageNotice, indexWarning } from '../shared/evidence.ts';
 import './knowledge.css';
 
@@ -92,7 +93,7 @@ function SearchPanel({ url, documents, canRead, open }) {
   </div>;
 }
 
-function Documents({ resource, context, reload, notify, base, query, tab, setTab }) {
+function Documents({ resource, context, reload, notify, base, query, tab, setTab, guided, createAgent }) {
   const [snapshot, setSnapshot] = useState(null);
   const documents = snapshot?.version === resource.version ? snapshot.documents : null;
   const [error, setError] = useState('');
@@ -171,6 +172,11 @@ function Documents({ resource, context, reload, notify, base, query, tab, setTab
   }
 
   const edit = resource.can_write && resource.can_read;
+  const indexed = documents?.some(item => item.status === 'ready');
+  const canStart = indexed && createAgent && tab !== 'connect';
+  const guide = guided && createAgent && tab === 'docs' && documents && !error;
+  const start = canStart && <button className="btn small" onClick={createAgent}>
+    <Bot />用 v{resource.version} 创建问答 Agent</button>;
   return <section className="panel kb-panel">
     <div className="toolbar between">
       <div className="row kb-tabs">
@@ -188,13 +194,23 @@ function Documents({ resource, context, reload, notify, base, query, tab, setTab
         <button className="btn small primary" onClick={() => setModal({ mode: 'upload', version: resource.version })}><Upload />上传文档</button>
       </div>}
     </div>
+    {guide && <FirstAnswer step={indexed ? 2 : 1}>
+      <p>{indexed ? '已有文档可检索。创建 Agent 后，先用文档中的词语试问。' :
+        !documents.length ? '点击「新建文档」输入一段正文，或上传文本、PDF、Word 或 Excel 文件。简介不会参与检索。' :
+        documents.some(item => item.status === 'queued') ? '正在建立索引，完成后即可创建问答 Agent。' :
+        '尚无可检索的文档。请检查索引状态，重试或添加其他资料。'}</p>
+      {start}
+    </FirstAnswer>}
+    {!guide && canStart && <div className="row between kb-agent-link">
+      <small className="muted">{shared ? '在本空间创建，沿用此共享授权路径。' : '用当前查看的知识库版本进行问答。'}</small>{start}
+    </div>}
     {tab === 'connect' ? <Connectors key={query} {...{ resource, context, reload, notify }} />
     : error ? <div className="row list-item"><p className="error" role="alert">{error}</p>
       <button className="btn small" onClick={reload}>重试</button></div>
     : !documents ? <p className="muted list-item" role="status">正在加载文档…</p>
     : tab === 'search' ? <SearchPanel url={base + '/search?' + query} documents={documents}
         canRead={resource.can_read} open={open} />
-    : !documents.length ? <Empty icon={Files} title="当前版本暂无文档" description={resource.can_write ?
+    : !documents.length ? !guide && <Empty icon={Files} title="当前版本暂无文档" description={resource.can_write ?
         '上传文本、PDF、Word 或 Excel 文件，也可以直接新建文档。' : undefined} />
     : documents.map(item => <div className="kb-doc list-item" key={item.id}>
       <span className="resource-icon"><FileText size={18} /></span>
