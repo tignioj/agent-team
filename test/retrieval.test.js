@@ -159,3 +159,54 @@ test('引用号按可见 Markdown 文本解析，拒绝越界、组合和非标�
   for (const invalid of ['[0]', '[-1]', '[01]', '[3]', '[1,2]']) assert.equal(citationNumbers(invalid, 2).invalid, true);
   assert.equal(citationNumbers('`[1]`', 1).numbers.size, 0);
 });
+
+test('自然问句中的型号与错误标签不影响精确编号，仍要求额外属性和数字约束', async t => {
+  const { add, search } = await knowledge(t, 'labels');
+  const code = 'L-617 表示缓存目录不可用。';
+  const later = '支持单屏操作。' + '其他说明。'.repeat(70) + 'KT-318 支持双屏。';
+  await add('提示.md', code);
+  await add('终端.md', later);
+  await add('数值.md', '批次日期为 2025 年。');
+  await add('近似.md', '错误代码 L-6170 与 X-L-617。KT-3182 支持四屏。');
+  while (processNextIndex()) {}
+  for (const q of ['报错 L-617', '错误代码 l-617', 'error L-617', '编号 L-617']) {
+    const hits = await search(q);
+    assert.equal(hits.length, 1, q);
+    assert.equal(hits[0].match, 'L-617');
+  }
+  for (const q of ['支持几块屏幕 KT-318', 'KT-318 支持几台设备']) {
+    const [hit] = await search(q);
+    assert.equal(hit.match, 'KT-318', q);
+    assert.ok(hit.snippet.includes('KT-318 支持双屏'));
+    assert.equal(hit.offset, later.indexOf('KT-318'));
+  }
+  assert.deepEqual(await search('型号 KT-318 续航'), []);
+  assert.deepEqual(await search('错误 2025'), []);
+  assert.deepEqual(await search('报错 L-617', 'exact'), []);
+});
+
+test('组合检索保留远处重复条款，优先不同文档，不重复临近命中或下段重叠区', async t => {
+  const { add, search, create, request, kb, space_id } = await knowledge(t, 'twice');
+  const body = '值班交接说明。值班交接一般规则。' + '清点事项。'.repeat(40) + '值班交接假期例外须在十六点前完成。';
+  await add('手册.md', body);
+  await add('清单.md', '值班交接清单。');
+  await add('边界.md', '例外'.padEnd(775, '文') + '设备'.padEnd(30, ' ') + 'TX-70');
+  await add('交叉.md', '设备 TX-60'.padEnd(803, ' ') + 'TX-60');
+  while (processNextIndex()) {}
+  const hits = await search('值班交接');
+  assert.equal(hits.length, 3);
+  assert.equal(new Set(hits.slice(0, 2).map(hit => hit.name)).size, 2);
+  assert.equal(hits[2].offset, body.lastIndexOf('值班交接'));
+  assert.equal((await search('值班交接', 'exact')).length, 2);
+  const [boundary] = await search('设备 TX-70');
+  assert.ok(boundary.snippet.includes('TX-70'));
+  assert.equal(boundary.offset, 775);
+  assert.deepEqual((await search('TX-60')).map(row => row.offset), [3, 803]);
+  const agent = await create('复核', 'agent', { sources: [{ id: kb.id, version: 5 }], search_mode: 'hybrid', outputs: ['file'] });
+  const result = await request('POST', '/resources/' + agent.id + '/runs', {
+    space_id, version: 1, q: '值班交接', output: 'file', name: '交接要求',
+  });
+  assert.equal(result.references.length, 3);
+  assert.match(result.answer, /十六点前/);
+  assert.ok(result.artifact);
+});

@@ -16,7 +16,7 @@ test('产品和售后分别按可见版本检索，区分文档召回、完整�
   assert.equal(version, 19);
   const stats = summarize(rows);
   assert.deepEqual([stats.count, stats.answerable, stats.negative, stats.passages], [48, 32, 16, 37]);
-  assert.ok(stats.complete >= 26 && stats.covered >= 31 && stats.recall5 >= 0.73);
+  assert.ok(stats.complete >= 30 && stats.covered >= 35 && stats.recall5 >= 0.8);
   assert.equal(stats.byReason.absent.empty, 4);
   assert.equal(stats.byReason.restricted.empty, 2);
   assert.equal(stats.reviewed, 0);

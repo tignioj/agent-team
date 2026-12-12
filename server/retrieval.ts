@@ -14,23 +14,32 @@ export const minMatches = (size: number) => Math.max(Math.min(2, size), Math.cei
 // identifiers intact so a question about a product code stays specific.
 export function queryTerms(q: string) {
   const terms = new Set<string>();
+  const technical = identifiers(q).some(code => /[a-z]/.test(code));
   for (let word of fold(q).match(/[\p{Script=Han}]+|[a-z0-9]+(?:[-_.][a-z0-9]+)*/gu) ?? []) {
+    // An explicit model/error ID is mandatory. Its generic label need not
+    // occur verbatim in the document. Keep actual attributes and bare numbers.
+    if (technical && /^(?:错误|错误代码|错误码|故障码|报错|编号|型号|代码|error|code|model)$/.test(word)) continue;
     if (/^[a-z0-9]/.test(word)) {
       if (!/^([a-z]|the|is|of|and|for|how|what|are|can|do|to|in)$/.test(word)) terms.add(word);
       continue;
     }
-    word = word.replace(/请问|一下|多久|几个|什么|如何|怎么|哪些|可以|是否|请帮我|多少|哪里|需要|我们|[的了呢吗是有和与]/g, ' ');
+    word = word.replace(/几(?:分钟|小时|天|周|个月|年|个|次|件|块|台|张|点)|(?:从|到)?哪(?:天|年|个月|里)/g, ' ')
+      .replace(/请问|一下|多久|什么|如何|怎么|哪些|可以|是否|请帮我|多少|需要|我们|[的了呢吗是有和与]/g, ' ');
     for (const part of word.split(' ')) {
       const chars = Array.from(part);
       for (let i = 1; i < chars.length; i++) terms.add(chars[i - 1] + chars[i]);
     }
   }
-  return [...terms].slice(0, 24);
+  const list = [...terms];
+  // Retain identifiers even when a long natural-language question fills the
+  // ranking budget before its model number.
+  if (list.length > 24) list.sort((a, b) => Number(/\d/.test(b)) - Number(/\d/.test(a)));
+  return list.slice(0, 24);
 }
 
-function occurrences(body: string, term: string, edges?: Edges) {
+function occurrences(body: string, term: string, edges?: Edges, start = 0) {
   let first = -1, count = 0;
-  for (let at = body.indexOf(term); at !== -1 && count < 4; at = body.indexOf(term, at + term.length)) {
+  for (let at = body.indexOf(term, start); at !== -1 && count < 4; at = body.indexOf(term, at + term.length)) {
     // Never cite the prefix of a different error code, model or version.
     if (edges) {
       const end = at + term.length;
@@ -130,9 +139,16 @@ export function rankPassages(rows: Chunk[], q: string, terms: string[], chunkSiz
     if (!exact) {
       if (!terms.length || matched < minMatches(terms.length)) continue;
       let best = -1;
+      const codes = required.map(code => ({ length: code.length, at: hits[terms.indexOf(code)]?.first ?? -1 }));
+      const anchored = codes.some(code => code.at >= 0 && code.at < chunkSize);
       for (let i = 0; i < terms.length; i++) {
         const start = hits[i].first;
         if (start < 0 || start >= chunkSize || weights[i] <= best) continue;
+        // A distant occurrence of "support" must not hide the actual model
+        // number. An ID just across the chunk boundary is also admissible
+        // if the neighboring term's excerpt actually contains it.
+        if (codes.length && (anchored ? !required.includes(terms[i]) :
+          !codes.some(code => code.at >= chunkSize && code.at + code.length <= start + terms[i].length + after))) continue;
         at = start;
         length = terms[i].length;
         best = weights[i];
@@ -156,5 +172,20 @@ export function rankPassages(rows: Chunk[], q: string, terms: string[], chunkSiz
     (seen.has(hit.row.id) ? rest : first).push(hit);
     seen.add(hit.row.id);
   }
-  return first.concat(rest).slice(0, 30).map(h => passage(h.row, h.at, h.length));
+  const page = first.concat(rest).slice(0, 30);
+  const results = page.map(h => passage(h.row, h.at, h.length));
+  // A repeated heading may introduce an exception much later in one chunk.
+  // Use spare slots only after every primary passage, and never duplicate
+  // the overlap belonging to the next chunk. Literal mode stays unchanged.
+  if (terms.length) for (const [i, hit] of page.entries()) {
+    if (results.length >= 30) break;
+    const from = hit.at + hit.length + after;
+    if (from >= Math.min(chunkSize, hit.row.body.length)) continue;
+    const edges = required.length ? hit.row.edges ?? { before: '', after: '' } : undefined;
+    const { first: at } = occurrences(fold(hit.row.body), fold(results[i].match), edges, from);
+    if (at < 0 || at >= chunkSize) continue;
+    const later = passage(hit.row, at, hit.length);
+    if (later.snippet !== results[i].snippet) results.push(later);
+  }
+  return results;
 }
