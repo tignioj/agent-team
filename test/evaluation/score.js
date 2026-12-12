@@ -62,19 +62,25 @@ export function validateSuite(suite) {
   return suite;
 }
 
-// Measure what is visible in the actual excerpt, not a match somewhere else
-// in the same file. Citation syntax alone does not establish fact support.
+// Keep one flag per required passage. Equal totals can mask a lost exception
+// when the answer starts citing a different clause of the same document.
+export function citedPassages(item, references) {
+  const hits = references.slice(0, 5);
+  return (item.required ?? []).map(([doc, rev, quote]) => hits.some(row =>
+    row.cited && row.doc === doc && row.revision === rev && row.snippet.includes(quote)));
+}
+
+// Citation syntax alone does not establish fact support.
 export function assess(item, references) {
   const hits = references.slice(0, 5);
   const rank = hits.findIndex(row => item.relevant.includes(row.doc));
   const found = item.relevant.filter(doc => hits.some(hit => hit.doc === doc));
-  const missing = (item.required ?? []).filter(([doc, rev, quote]) => !hits.some(row =>
-    row.cited && row.doc === doc && row.revision === rev && row.snippet.includes(quote)));
+  const passages = citedPassages(item, references);
   return {
     rank: rank < 0 ? null : rank + 1,
     recall: item.relevant.length ? found.length / item.relevant.length : null,
-    covered: item.required ? item.required.length - missing.length : null,
-    complete: item.required ? !missing.length : null,
+    covered: item.required ? passages.filter(Boolean).length : null,
+    complete: item.required ? passages.every(Boolean) : null,
     empty: !references.length,
   };
 }

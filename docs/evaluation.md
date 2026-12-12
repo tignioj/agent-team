@@ -115,6 +115,28 @@ npm run --silent eval:business -- --team all \
 
 总支持率按所有已核对事实计数，拒答指标按对应类别已复核的题数计算。两个团队各自的分子和分母见 `groups.product` 和 `groups.support`。`overall.followUp` 仅列出需跟进的题号，包括待复核、有事实缺少支持、依据不足仍作答、可答题被拒答和表述不清。一道题可能同时出现在多类问题中。`byReason` 按缺少资料、资料不足、本地限制和未发布拆分回答情况。
 
+### 对照两版回答
+
+比较提示词、作答人或模型时，让两方使用同一份作答表的独立副本，保持题目、角色、资料版本、检索方式和片段顺序一致。按前文分别生成两份复核表。仅比较实际引用和填报用量时，可以省略两个复核参数。
+
+```sh
+npm run --silent eval:business -- --team support \
+  --baseline-answers output/evaluation/earlier.json --baseline-review output/evaluation/earlier-checked.json \
+  --answers-in output/evaluation/current.json --review-in output/evaluation/current-checked.json --json
+```
+
+两版都与同一次本地检索核对，复核记录分别匹配各自的回答。四个文件参数都可重复指定，按前文规则合并。若用了 `--aliases`，两版作答都须来自该词表配置。检索配置的差异另看 `comparison`，避免把检索变化归因于作答。命令不会发送模型请求。
+
+当前版本的完整结果仍在 `overall` 和各 `groups` 内。新增的 `answerComparison` 含以下三组结果。
+
+| 字段 | 如何解读 |
+| --- | --- |
+| `citations` | 基线与当前的必需片段数、完整覆盖题数和格式错误题数。按逐条必需引文列出新增与丢失的题号。若两版各漏了不同条款，同一题会同时出现在 `gained` 和 `lost`。无效编号消失也可能是因为删掉了所有引用 |
+| `tokens` | 仅对两版都有填报的同一批题汇总，`delta` 为当前减基线。零值保留。没有配对用量时总数与差值均为 `null`。不同计价方案下应另算费用 |
+| `reviews` | 仅使用两版都复核过的题，分别统计支持事实数和事实总数、正确拒答与误拒答。单边完成的题单列在 `onlyBaseline` 和 `onlyCurrent`。`changes` 逐类列出新标记与不再标记的题号 |
+
+两版回答可能包含不同数量的事实。支持率提高时也要核对必需片段、拒答和争议题，避免把省略关键事实、改为拒答或改为含糊措辞当成质量提升。
+
 ### 人工复核
 
 默认摘要不含问题、回答或原文。复核表含这些内容及判定依据，请仅在受控目录保管，限有权查看全部样本的评审人使用。命令只创建新文件，拒绝覆盖旧表。导入时须保持相同题库、团队、分组、检索方式和实际回答。若引文、答案或版本有变化，重新生成一份。

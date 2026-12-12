@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { answerPacket, withAnswers } from './evaluation/answers.js';
+import { answerPacket, compareAnswers, withAnswers } from './evaluation/answers.js';
 import { applyReviews, assess, reviewSheet, summarize } from './evaluation/score.js';
 
 function localRows() {
@@ -104,13 +104,31 @@ test('作答表按原始路径、用语对照、版本与题目绑定，拒绝�
   assert.throws(score, /重新导出/);
 });
 
+test('引用总数相同仍指出换掉的必需条款，未复核、未填用量不记零', () => {
+  const rows = localRows();
+  const packet = answerPacket(rows);
+  packet.entries[0].answer = '主机两年 [1]';
+  const baseline = new Map([['S1', withAnswers(rows, packet)[0]]]);
+  packet.entries[0].answer = '充电器六个月 [2]';
+  packet.entries[0].tokens = 7;
+  const current = withAnswers(rows, packet);
+  const { citations, tokens, reviews } = compareAnswers(baseline, current);
+  assert.deepEqual(citations.baseline, { covered: 1, complete: 0, invalid: 0 });
+  assert.deepEqual(citations.baseline, citations.current);
+  assert.deepEqual([citations.gained, citations.lost], [['S1'], ['S1']]);
+  assert.deepEqual(tokens, { paired: 0, baseline: null, current: null, delta: null });
+  assert.deepEqual([reviews.paired, reviews.baseline.supported, reviews.current.correctRefusal], [0, null, null]);
+  current[0].sample.imported.digest = 'other';
+  assert.throws(() => compareAnswers(baseline, current), /相同题目/);
+});
+
 function businessCli(t) {
   const dir = mkdtempSync(join(tmpdir(), 'team-answers-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const cli = (...args) => spawnSync(process.execPath, ['scripts/evaluate-business.js', '--json', ...args], {
+  const run = (...args) => spawnSync(process.execPath, ['scripts/evaluate-business.js', ...args], {
     encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1', DB_PATH: join(dir, 'production.sqlite') },
   });
-  return { dir, cli };
+  return { dir, cli: (...args) => run('--json', ...args), run };
 }
 
 test('售后作答与人工复核离线往返，不泄露本地或未发布内容，拒绝重复、答案漂移和跨组混用', t => {
@@ -217,7 +235,15 @@ test('两组独立复核按题号合并，汇总实际分母，漏题、重叠�
   assert.equal(overall.byReason.restricted.answered, 1);
   assert.equal(overall.byReason.unpublished.unclear, 1);
   assert.equal(overall.byReason.absent.declined, 1);
-  assert.deepEqual(JSON.parse(merged(s, p).stdout).overall.followUp, overall.followUp);
+  const repeated = cli(...joinFiles(s, p), '--review-in', p.reviews, '--review-in', s.reviews,
+    '--baseline-answers', p.answers, '--baseline-answers', s.answers,
+    '--baseline-review', s.reviews, '--baseline-review', p.reviews);
+  assert.equal(repeated.status, 0, repeated.stderr);
+  const same = JSON.parse(repeated.stdout).overall;
+  assert.deepEqual(same.followUp, overall.followUp);
+  assert.deepEqual(same.answerComparison.tokens, { paired: 17, baseline: 32, current: 32, delta: 0 });
+  assert.equal(same.answerComparison.reviews.paired, 6);
+  assert.deepEqual(same.answerComparison.citations.lost, []);
   const target = join(dir, 'incomplete.json');
   assert.match(cli(...joinFiles(p, p), '--review-out', target).stderr, /重复题/);
   assert.match(cli('--answers-in', s.answers, '--review-out', target).stderr, /缺少 16 道题/);
@@ -233,4 +259,75 @@ test('两组独立复核按题号合并，汇总实际分母，漏题、重叠�
   s.sheet.format = 9;
   writeFileSync(s.reviews, JSON.stringify(s.sheet));
   assert.match(merged(s, p).stderr, /复核表格式/);
+});
+
+test('两版离线回答只配对同题复核和用量，按组计算得失，任一版本漂移均无输出', t => {
+  const { dir, cli, run } = businessCli(t);
+  const path = join(dir, 'prompts.json');
+  assert.equal(cli('--packet-out', path).status, 0);
+  const filled = current => {
+    const name = current ? 'current' : 'baseline';
+    const packet = JSON.parse(readFileSync(path, 'utf8'));
+    const answers = join(dir, name + '.json'), reviews = join(dir, name + '-checked.json');
+    const texts = current ? { S01: '内部新回答 [1]', P02: '编号错误 [80]' }
+      : { P01: '内部原回答 [1]', S01: '旧格式 [60]', S11: '内部猜测' };
+    const tokens = current ? { P01: 0, S01: 6, P02: 200 } : { P01: 8, S01: 3, S02: 150 };
+    for (const entry of packet.entries) {
+      entry.answer = texts[entry.prompt.id] ?? '无法确认';
+      entry.tokens = tokens[entry.prompt.id] ?? null;
+    }
+    if (current) packet.entries.reverse();
+    writeFileSync(answers, JSON.stringify(packet));
+    const result = cli('--answers-in', answers, '--review-out', reviews);
+    assert.equal(result.status, 0, result.stderr);
+    const sheet = JSON.parse(readFileSync(reviews, 'utf8'));
+    const declined = { decision: 'declined', facts: [] };
+    const answered = supported => ({ decision: 'answered', note: '内部备注',
+      facts: [{ claim: '内部事实', supported, citations: supported ? [1] : [] }] });
+    const decisions = current
+      ? { P01: declined, S01: answered(true), P14: { decision: 'unclear', facts: [] }, S11: declined, S12: declined }
+      : { P01: answered(true), S01: answered(false), P14: declined, S11: answered(false), S02: declined };
+    for (const entry of sheet.entries) entry.review = decisions[entry.sample.id] ?? null;
+    if (!current) sheet.entries.reverse();
+    writeFileSync(reviews, JSON.stringify(sheet));
+    return { answers, reviews, packet };
+  };
+  const a = filled(false), b = filled(true);
+  const args = ['--baseline-answers', a.answers, '--answers-in', b.answers,
+    '--baseline-review', a.reviews, '--review-in', b.reviews];
+  const result = cli(...args);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /内部|预计五天|digest|snippet/);
+  const { overall, groups, calls } = JSON.parse(result.stdout);
+  const { citations, tokens, reviews } = overall.answerComparison;
+  assert.equal(calls, 0);
+  assert.deepEqual([citations.gained, citations.lost], [['S01'], ['P01']]);
+  assert.deepEqual([citations.invalidAdded, citations.invalidRemoved], [['P02'], ['S01']]);
+  assert.deepEqual(tokens, { paired: 2, baseline: 11, current: 6, delta: -5 });
+  assert.equal(groups.product.answerComparison.tokens.delta, -8);
+  assert.equal(groups.support.answerComparison.tokens.delta, 3);
+  assert.equal(overall.reviewed, 5);
+  assert.deepEqual([reviews.paired, reviews.onlyBaseline, reviews.onlyCurrent], [4, ['S02'], ['S12']]);
+  assert.deepEqual([reviews.baseline.supported, reviews.current.supported], [1/3, 1]);
+  assert.deepEqual([reviews.baseline.correctRefusal, reviews.current.correctRefusal], [.5,.5]);
+  assert.deepEqual([reviews.baseline.falseRefusal, reviews.current.falseRefusal], [0,.5]);
+  assert.deepEqual(reviews.changes.unsupported, { added: [], removed: ['S01','S11'] });
+  assert.deepEqual(reviews.changes.answeredWithoutEvidence.removed, ['S11']);
+  assert.deepEqual(reviews.changes.unclear.added, ['P14']);
+  assert.deepEqual(reviews.changes.falseRefusal.added, ['P01']);
+  const human = run(...args);
+  assert.equal(human.status, 0, human.stderr);
+  assert.match(human.stdout, /两版均填报用量 2\/32 · Token 11 → 6/);
+  assert.match(human.stdout, /两版均复核 4\/32/);
+  assert.doesNotMatch(human.stdout, /内部|预计五天/);
+  assert.match(cli('--baseline-review', a.reviews).stderr, /--baseline-answers/);
+  assert.match(cli('--baseline-answers', a.answers).stderr, /--answers-in/);
+  const swapped = cli(...args.slice(0, 4), '--baseline-review', b.reviews);
+  assert.match(swapped.stderr, /重新生成/);
+  assert.equal(swapped.stdout, '');
+  a.packet.entries[0].prompt.documents[0].excerpt = '过时内容';
+  writeFileSync(a.answers, JSON.stringify(a.packet));
+  const drift = cli(...args);
+  assert.match(drift.stderr, /重新导出/);
+  assert.equal(drift.stdout, '');
 });

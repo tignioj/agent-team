@@ -1,7 +1,7 @@
 import { open, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { evaluate } from '../test/evaluation/exercise.js';
-import { answerPacket, withAnswers } from '../test/evaluation/answers.js';
+import { answerPacket, compareAnswers, withAnswers } from '../test/evaluation/answers.js';
 import { applyReviews, reviewSheet, summarize } from '../test/evaluation/score.js';
 import { parseAliases } from '../shared/search-aliases.ts';
 import { reviewBytes, reviewIssues } from '../shared/business-review.ts';
@@ -60,13 +60,19 @@ function compare(baseline, rows) {
   };
 }
 
-function report({ rows, ...info }) {
+function report({ rows, ...info }, baseline) {
+  const previous = baseline && new Map(baseline.map(row => [row.sample.id, row]));
+  const score = selected => {
+    const stats = summarize(selected);
+    if (previous) stats.answerComparison = compareAnswers(previous, selected);
+    return stats;
+  };
   const groups = {};
   for (const key of ['product', 'support', 'dev', 'holdout']) {
     const matching = rows.filter(row => row.sample.team === key || row.sample.split === key);
-    if (matching.length && matching.length < rows.length) groups[key] = summarize(matching);
+    if (matching.length && matching.length < rows.length) groups[key] = score(matching);
   }
-  return { ...info, overall: summarize(rows), groups };
+  return { ...info, overall: score(rows), groups };
 }
 
 const pct = n => n === null ? '—' : (100 * n).toFixed(1) + '%';
@@ -84,6 +90,30 @@ function reviewLine(title, stats) {
     ' · 事实支持率 ' + fraction(stats.supported, stats.supportedFacts, stats.facts) +
     ' · 正确拒答率 ' + fraction(stats.correctRefusal, stats.correctRefusals, stats.judgedNegative) +
     ' · 误拒答率 ' + fraction(stats.falseRefusal, stats.falseRefusals, stats.judgedPositive));
+}
+
+function displayPair({ count, passages, answerable, answerComparison }) {
+  const { citations: c, tokens, reviews } = answerComparison;
+  const list = (label, ids) => { if (ids.length) console.log(label + ' · ' + ids.join('、')); };
+  const metric = (key, total) => rate(c.baseline[key], total) + ' → ' + rate(c.current[key], total);
+  console.log('回答对照（基线 → 当前） · 必需片段 ' + metric('covered', passages) + ' · 完整覆盖 ' +
+    metric('complete', answerable) + ' · 编号或格式无效 ' + metric('invalid', count));
+  list('新增必需片段', c.gained);
+  list('丢失必需片段', c.lost);
+  list('新增编号或格式无效', c.invalidAdded);
+  list('不再有编号或格式错误', c.invalidRemoved);
+  console.log('两版均填报用量 ' + rate(tokens.paired, count) + (tokens.paired ?
+    ' · Token ' + tokens.baseline + ' → ' + tokens.current + ' · 变化 ' + tokens.delta : ' · 用量差未知'));
+  console.log('两版均复核 ' + rate(reviews.paired, count));
+  list('仅基线已复核', reviews.onlyBaseline);
+  list('仅当前已复核', reviews.onlyCurrent);
+  if (!reviews.paired) return;
+  reviewLine('配对基线', { ...reviews.baseline, count });
+  reviewLine('配对当前', { ...reviews.current, count });
+  for (const [key, label] of Object.entries(reviewIssues)) {
+    list('新增「' + label + '」', reviews.changes[key].added);
+    list('不再标为「' + label + '」', reviews.changes[key].removed);
+  }
 }
 
 function display({ mode, version, published, team, overall, groups, calls, comparison }) {
@@ -118,27 +148,33 @@ function display({ mode, version, published, team, overall, groups, calls, compa
       if (overall.followUp[key].length) console.log(label + ' · ' + overall.followUp[key].join('、'));
     }
   }
+  if (overall.answerComparison) displayPair(overall);
 }
 
 async function main() {
   const string = { type: 'string' };
   const files = { ...string, multiple: true };
   const { values } = parseArgs({ options: { input: string, mode: string, split: string, aliases: string, team: string,
-    'packet-out': string, 'answers-in': files, json: { type: 'boolean' },
+    'packet-out': string, 'answers-in': files, 'baseline-answers': files, 'baseline-review': files, json: { type: 'boolean' },
     'review-in': files, 'review-out': string, help: { type: 'boolean', short: 'h' } } });
   if (values.help) {
     console.log('npm run eval:business -- [--input suite.json] [--mode hybrid|exact] [--split dev|holdout|all]');
     console.log('  [--team product|support|all] [--aliases pairs.json] [--json]');
     console.log('  [--packet-out new.json | --answers-in answers.json] [--review-out new.json | --review-in annotated.json]');
+    console.log('  [--baseline-answers earlier.json [--baseline-review earlier-checked.json]]');
     console.log('作答表只含题目、可见片段和校验信息。请按团队导出。填好后用 --answers-in 配合导出或导入复核表。');
     console.log('可重复指定 --answers-in 和 --review-in。每类文件合计须覆盖本次选择的全部题目，每题只出现一次。');
+    console.log('对照同一批片段的两版回答时，另提供基线作答表和可选复核表，也可按组重复指定。');
     console.log('指定 --aliases 时，另跑一遍相同题库的组合检索作对照。复核表只记录启用对照的结果。');
     console.log('默认使用合成开发集和组合检索。复核表包含逐题输入和引文，请仅使用获准的脱敏数据。');
     return;
   }
   const read = values['review-in'], write = values['review-out'];
   const packet = values['packet-out'], answers = values['answers-in'];
-  if ([write, packet, ...(read ?? []), ...(answers ?? [])].some(value => value?.trim() === '')) throw new Error('请提供文件名');
+  const earlier = values['baseline-answers'], checked = values['baseline-review'];
+  if ([write, packet, read, answers, earlier, checked].flat().some(value => value?.trim() === '')) throw new Error('请提供文件名');
+  if (checked && !earlier) throw new Error('基线复核需要同时提供 --baseline-answers');
+  if (earlier && !answers) throw new Error('对照两版作答需要同时提供 --answers-in');
   if (read && write) throw new Error('请分别执行导出和复核');
   if (packet && (answers || read || write)) throw new Error('请单独导出作答表');
   const suite = await json(values.input ?? new URL('../test/fixtures/business.json', import.meta.url), 8 * 1024);
@@ -146,9 +182,11 @@ async function main() {
   const aliases = values.aliases === undefined ? [] : parseAliases(await json(values.aliases, 64));
   if (values.aliases !== undefined && !aliases.length) throw new Error('请提供至少一组检索用语');
   const run = await evaluate(suite, { ...options, aliases });
+  let baseline = earlier && await importSheets(run.rows, earlier, 'answers');
+  if (checked) baseline = await importSheets(baseline, checked, 'reviews');
   if (answers) run.rows = await importSheets(run.rows, answers, 'answers');
   if (read) run.rows = await importSheets(run.rows, read, 'reviews');
-  const stats = report(run);
+  const stats = report(run, baseline);
   if (aliases.length) stats.comparison = compare((await evaluate(suite, options)).rows, run.rows);
   if (write || packet) {
     const output = JSON.stringify(packet ? answerPacket(run.rows) : reviewSheet(run.rows), null, 2) + '\n';

@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { inspectCitations, markdown } from '../../shared/evidence.ts';
-import { assess } from './score.js';
+import { reviewIssues, reviewSummary } from '../../shared/business-review.ts';
+import { assess, citedPassages } from './score.js';
 
 const format = 'agent-team-answers-v1';
 const instruction = '只依据本题 documents 中的可见片段，用 Markdown 逐项回答。每个事实标注编号，如 [1] 或 [1][2]。' +
@@ -54,4 +55,54 @@ export function withAnswers(rows, packet) {
     // every reference. The separate citation score only sees usable labels.
     return { sample: { ...sample, answer, references, imported }, ms, metrics, citations: assess(sample, references) };
   });
+}
+
+// Both sets were matched to the same local replay by withAnswers. Keep
+// incomplete human judgements and unmatched token totals out of the deltas.
+export function compareAnswers(baselineById, rows) {
+  const pairs = rows.map(current => {
+    const { sample } = current;
+    const baseline = baselineById.get(sample.id);
+    if (!sample.imported || baseline?.sample.imported?.digest !== sample.imported.digest) {
+      throw new Error('两版作答必须基于相同题目、版本和片段');
+    }
+    const before = citedPassages(sample, baseline.sample.references);
+    const after = citedPassages(sample, sample.references);
+    return { id: sample.id, baseline, current,
+      gained: after.some((flag, i) => flag && !before[i]), lost: before.some((flag, i) => flag && !after[i]) };
+  });
+  const ids = predicate => pairs.filter(predicate).map(p => p.id);
+  const counts = side => ({
+    covered: pairs.reduce((n, p) => n + (p[side].citations.covered ?? 0), 0),
+    complete: pairs.filter(p => p[side].citations.complete).length,
+    invalid: pairs.filter(p => p[side].sample.imported.invalid).length,
+  });
+  const reported = pairs.filter(p => p.baseline.sample.imported.tokens !== null && p.current.sample.imported.tokens !== null);
+  const total = side => reported.length ? reported.reduce((n, p) => n + p[side].sample.imported.tokens, 0) : null;
+  const baseline = total('baseline'), current = total('current');
+  const reviewed = pairs.filter(p => p.baseline.review && p.current.review);
+  const a = reviewSummary(reviewed.map(p => p.baseline));
+  const b = reviewSummary(reviewed.map(p => p.current));
+  const changes = {};
+  for (const key of Object.keys(reviewIssues)) {
+    const before = new Set(a.followUp[key]), after = new Set(b.followUp[key]);
+    changes[key] = {
+      added: [...after].filter(id => !before.has(id)),
+      removed: [...before].filter(id => !after.has(id)),
+    };
+  }
+  return {
+    citations: {
+      baseline: counts('baseline'), current: counts('current'),
+      gained: ids(p => p.gained), lost: ids(p => p.lost),
+      invalidAdded: ids(p => !p.baseline.sample.imported.invalid && p.current.sample.imported.invalid),
+      invalidRemoved: ids(p => p.baseline.sample.imported.invalid && !p.current.sample.imported.invalid),
+    },
+    tokens: { paired: reported.length, baseline, current, delta: reported.length ? current - baseline : null },
+    reviews: {
+      paired: reviewed.length, baseline: a, current: b, changes,
+      onlyBaseline: ids(p => p.baseline.review && !p.current.review),
+      onlyCurrent: ids(p => !p.baseline.review && p.current.review),
+    },
+  };
 }
