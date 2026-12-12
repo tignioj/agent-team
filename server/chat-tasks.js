@@ -8,7 +8,7 @@ import { deliveryFor } from './task-delivery.js';
 import { captureInputs } from './evidence.js';
 import { createArtifact } from './artifacts.js';
 import { indexStatus } from './document-access.js';
-import { indexWarning } from '../shared/evidence.ts';
+import { indexWarning } from '../shared/source-status.ts';
 import { taskEvent, taskHistory } from './task-history.js';
 import { taskComparison } from './task-comparison.js';
 import { parseTaskPlan, storedPlan } from './task-integrity.ts';

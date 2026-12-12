@@ -5,11 +5,12 @@ import {
 } from 'lucide-react';
 import { api, Confirm, Empty, formatTime, Modal } from './ui.jsx';
 import { useWorkspaceData } from './workspace-data.js';
-import Connectors from './Connectors.jsx';
+import { lazyPanel } from './Section.jsx';
 import DocumentEditor, { fileSize } from './DocumentEditor.jsx';
 import FirstAnswer from './FirstAnswer.jsx';
-import { coverageNotice, indexWarning } from '../shared/evidence.ts';
-import './knowledge.css';
+import { coverageNotice, indexWarning } from '../shared/source-status.ts';
+
+const Connectors = lazyPanel(() => import('./Connectors.jsx'), '数据源与 MCP');
 
 function Highlight({ text, term, offset, markRef }) {
   if (!term) return text;

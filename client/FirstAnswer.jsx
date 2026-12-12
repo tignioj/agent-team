@@ -1,5 +1,6 @@
 import React from 'react';
 import { Check } from 'lucide-react';
+import './knowledge.css';
 
 const steps = ['新建知识库', '添加文档', '创建问答 Agent', '试问并核对引用'];
 

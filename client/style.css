@@ -206,6 +206,10 @@ tbody tr:hover { background: #fbfdfc; }
 .resource-icon.file { background: #eaf0fd; color: #3d6abe; }
 .resource-icon.app { background: #fff2df; color: #b87522; }
 .back { color: var(--muted); margin-bottom: 19px; }
+.app-deployments { margin: 14px 0; }
+.app-deployments summary { padding: 12px 20px; cursor: pointer; color: var(--muted); font-size: 13px; }
+.app-deployments[open] summary { border-bottom: 1px solid var(--line); }
+.resource-table .badge + .badge { margin-left: 5px; }
 .resource-content { border-top: 1px solid var(--line); padding: 24px; min-height: 220px; line-height: 1.85; font-family: inherit; overflow-wrap: anywhere; white-space: pre-wrap; }
 .resource-actions { display: grid; gap: 11px; }
 .resource-permissions { white-space: normal; min-width: 140px; max-width: 245px; }

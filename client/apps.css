@@ -11,9 +11,6 @@
 .app-results > :first-child { min-height: 35px; }
 .app-line { display: grid; grid-template-columns: 45px minmax(0, 1fr); gap: 12px; padding: 11px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .app-line > :first-child { text-align: right; font-variant-numeric: tabular-nums; }
-.app-deployments { margin: 14px 0; }
-.app-deployments summary { padding: 12px 20px; cursor: pointer; color: var(--muted); font-size: 13px; }
-.app-deployments[open] summary { border-bottom: 1px solid var(--line); }
 .app-line mark { background: #ffe6ab; color: var(--ink); border-radius: 3px; }
 .app-heading { font-weight: 600; color: var(--accent); }
 @media (max-width: 820px) {

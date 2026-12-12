@@ -6,7 +6,7 @@ import { useWorkspaceData, useWorkspacePage } from './workspace-data.js';
 import { usePreview } from './usePreview.js';
 import { CitedReport } from './Citations.jsx';
 import RetrievalDetails from './RetrievalDetails.jsx';
-import { coverageNotice, indexWarning } from '../shared/evidence.ts';
+import { coverageNotice, indexWarning } from '../shared/source-status.ts';
 
 const labels = { changed: '已修订', current: '已发布', added: '新增', removed: '已移除' };
 const endpoint = space => '/spaces/' + space.id + '/agent-updates';

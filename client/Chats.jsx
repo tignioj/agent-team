@@ -1,9 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Bot, ListChecks, MessageCircle, MessagesSquare, Pencil, Plus, Search, Send, Users } from 'lucide-react';
-import { api, Avatar, Confirm, Empty, Form, formatTime, Modal, PageHeader, roleNames } from './ui.jsx';
+import { api, providerName, Avatar, Confirm, Empty, Form, formatTime, Modal, PageHeader, roleNames } from './ui.jsx';
 import { Citations, CitedReport } from './Citations.jsx';
 import ChatTasks from './ChatTasks.jsx';
-import { providerName } from './Sandbox.jsx';
 import './chats.css';
 
 // Refresh whole pages so that revoking access also removes previously visible replies.

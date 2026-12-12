@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { api, Form, Modal } from './ui.jsx';
 import { extractText } from './files.js';
-import TableInsight from './TableInsight.jsx';
+import { lazyPanel } from './Section.jsx';
+
+const TableInsight = lazyPanel(() => import('./TableInsight.jsx'), '表格');
 
 const labels = { file: '静态产物', app: '动态应用' };
 

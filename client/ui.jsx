@@ -2,6 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Layers2, X } from 'lucide-react';
 
+const providers = new Map([['', '不接入'], ['docker', '本地 Docker'], ['remote-docker', '远程 Docker'], ['cubesandbox', 'CubeSandbox']]);
+export const providerName = key => providers.get(key);
+
 export const roleNames = { owner: '所有者', admin: '管理员', editor: '协作者', viewer: '访客' };
 
 let actingUser;

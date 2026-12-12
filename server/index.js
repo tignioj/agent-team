@@ -4,7 +4,7 @@ import { databasePath } from './database-path.js';
 import { startIndexing } from './indexing.js';
 import express from 'express';
 import { Worker } from 'node:worker_threads';
-import { resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { createApp } from './app.js';
 import { startSourceSync } from './connectors.js';
 import { processNextJob } from './resources.js';
@@ -28,8 +28,13 @@ if (process.argv.includes('--dev')) {
   });
   app.use(vite.middlewares);
 } else {
+  const assets = resolve('dist/assets');
   app.use(express.static('dist', {
-    setHeaders(res) {
+    setHeaders(res, file) {
+      // Only Vite's fingerprinted, data-free assets survive a release.
+      // Revalidate HTML so the next navigation discovers the new filenames.
+      const versioned = dirname(file) === assets && /-[a-zA-Z0-9_-]{8}\.(css|m?js)$/.test(basename(file));
+      res.set('Cache-Control', versioned ? 'public, max-age=31536000, immutable' : 'no-cache');
       res.set('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
     },
   }));

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Pencil, Plus, Share2, ShieldCheck, UsersRound } from 'lucide-react';
 import { api, Avatar, Empty, Form, Modal, roleNames } from './ui.jsx';
+import './agents.css';
 
 const permissions = { inherit: '跟随角色', none: '禁止访问', read: '只读', write: '可读写' };
 

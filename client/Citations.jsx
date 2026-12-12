@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, Modal } from './ui.jsx';
 import DocumentEditor from './DocumentEditor.jsx';
 import Report from './Report.jsx';
+import './agents.css';
 
 function Original({ reference, spaceId, close }) {
   const [doc, setDoc] = useState(null);

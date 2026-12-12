@@ -61,7 +61,6 @@
 .citation-excerpt summary { color: var(--accent); cursor: pointer; }
 .citation-excerpt[open] { width: 100%; }
 .citation-excerpt p { margin: 6px 0; white-space: pre-wrap; line-height: 1.7; }
-.resource-table .badge + .badge { margin-left: 5px; }
 .agent-abilities .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .conversation.stack { gap: 10px; }
 .conversation-log { max-height: 48dvh; overflow: auto; border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
@@ -80,3 +79,6 @@
 .tool-arguments { overflow-wrap: anywhere; background: var(--bg); border-radius: 8px; padding: 10px 14px; }
 .tool-arguments dt { color: var(--muted); }
 .tool-arguments dd { margin: 0; font-weight: 550; }
+.agent-run .sandbox-heading { flex-wrap: wrap; }
+.agent-run .sandbox-code, .agent-result .sandbox-output { font: 13px/1.7 ui-monospace, Menlo, Consolas, monospace; tab-size: 4; }
+.agent-result .sandbox-output { background: #152b27; color: #ecfff6; white-space: pre-wrap; overflow: auto; max-height: 45dvh; padding: 16px; border-radius: 9px; }

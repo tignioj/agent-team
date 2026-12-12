@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BookOpen, Bot, Box, ChevronRight, History, Play, Plus, ShieldCheck } from 'lucide-react';
-import { api, Confirm, formatTime } from './ui.jsx';
+import { api, providerName, Confirm, formatTime } from './ui.jsx';
 import { usePreview } from './usePreview.js';
 import FirstAnswer from './FirstAnswer.jsx';
 import SearchAliases, { aliasError } from './SearchAliases.jsx';
@@ -9,8 +9,7 @@ import { Citations, CitedReport } from './Citations.jsx';
 import { SkillBindings } from './SkillBindings.jsx';
 import { AgentTools, ToolBindings } from './Tools.jsx';
 import { useConversation } from './Conversations.jsx';
-import { coverageNotice, indexWarning } from '../shared/evidence.ts';
-import { providerName } from './Sandbox.jsx';
+import { coverageNotice, indexWarning } from '../shared/source-status.ts';
 import { SandboxOutput, useSandboxFiles } from './SandboxFiles.jsx';
 import './agents.css';
 

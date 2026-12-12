@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Building2, Check, ChevronDown, CircleAlert, FolderClosed, LayoutDashboard, Library, LogOut, Menu,
@@ -6,28 +6,19 @@ import {
 } from 'lucide-react';
 import './style.css';
 import { api, Avatar, Empty, Form, Logo, Modal, roleNames, setActingUser } from './ui.jsx';
-import { SignIn, UsersPage } from './Accounts.jsx';
-import { HubsPage, MembersPage } from './Governance.jsx';
+import { SignIn } from './SignIn.jsx';
+import Section from './Section.jsx';
 import Resources from './Resources.jsx';
-import Connectors from './Connectors.jsx';
 import { useWorkspaceData } from './workspace-data.js';
 
 const Workbench = lazy(() => import('./Workbench.jsx'));
 const Skills = lazy(() => import('./Skills.jsx'));
 const Chats = lazy(() => import('./Chats.jsx'));
 const AuditPage = lazy(() => import('./Audit.jsx'));
-
-class Section extends React.Component {
-  state = { failed: false };
-  static getDerivedStateFromError() { return { failed: true }; }
-  render() {
-    if (this.state.failed) return <div className="panel"><Empty icon={CircleAlert} title="页面加载失败"
-      description="请检查连接后重新加载页面。">
-      <button className="btn" onClick={() => location.reload()}>重新加载</button>
-    </Empty></div>;
-    return <Suspense fallback={<p role="status" className="muted">正在加载页面…</p>}>{this.props.children}</Suspense>;
-  }
-}
+const UsersPage = lazy(() => import('./Accounts.jsx').then(m => ({ default: m.UsersPage })));
+const HubsPage = lazy(() => import('./Governance.jsx').then(m => ({ default: m.HubsPage })));
+const MembersPage = lazy(() => import('./Governance.jsx').then(m => ({ default: m.MembersPage })));
+const Connectors = lazy(() => import('./Connectors.jsx'));
 
 const navigation = [
   ['workbench', '工作台', LayoutDashboard],

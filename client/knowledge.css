@@ -1,5 +1,5 @@
 .kb-panel > .toolbar { border-bottom: 1px solid var(--line); }
-.kb-tabs { gap: 4px; }
+.kb-tabs { gap: 4px; flex-wrap: wrap; }
 .kb-tabs .btn { color: var(--muted); }
 .kb-tabs .btn[aria-pressed=true] { color: var(--accent); background: #e5f5ee; }
 .kb-doc {

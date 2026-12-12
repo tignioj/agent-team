@@ -9,9 +9,6 @@
 .sandbox-notes { font-size: 13px; line-height: 1.85; }
 .sandbox-notes p { color: var(--muted); }
 .sandbox-actions { justify-content: flex-end; }
-.agent-run .sandbox-heading { flex-wrap: wrap; }
-.agent-run .sandbox-code, .agent-result .sandbox-output { font: 13px/1.7 ui-monospace, Menlo, Consolas, monospace; tab-size: 4; }
-.agent-result .sandbox-output { background: #152b27; color: #ecfff6; white-space: pre-wrap; overflow: auto; max-height: 45dvh; padding: 16px; border-radius: 9px; }
 @media (max-width: 720px) {
   .sandbox-options { grid-template-columns: minmax(0, 1fr); }
   .sandbox-choice { padding: 12px; }

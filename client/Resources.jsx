@@ -4,15 +4,22 @@ import {
   History, LayoutDashboard, Pencil, Plus, Search, Share2, Trash2,
 } from 'lucide-react';
 import { api, Confirm, Empty, Form, formatTime, Modal, PageHeader } from './ui.jsx';
-import Drafts from './Drafts.jsx';
-import Permissions from './Permissions.jsx';
-import Knowledge from './Knowledge.jsx';
+import { lazyPanel } from './Section.jsx';
 import FirstAnswer from './FirstAnswer.jsx';
-import TableInsight from './TableInsight.jsx';
-import AgentConsole, { AgentFields } from './Agents.jsx';
-import { Citations, CitedReport } from './Citations.jsx';
-import Apps, { Deployments } from './Apps.jsx';
+import Deployments from './Deployments.jsx';
 import { useWorkspaceData } from './workspace-data.js';
+
+const Apps = lazyPanel(() => import('./Apps.jsx'), '动态应用');
+const Drafts = lazyPanel(() => import('./Drafts.jsx'), '修订记录');
+const Permissions = lazyPanel(() => import('./Permissions.jsx'), '授权管理');
+const Knowledge = lazyPanel(() => import('./Knowledge.jsx'), '知识库');
+const TableInsight = lazyPanel(() => import('./TableInsight.jsx'), '表格');
+const loadAgents = () => import('./Agents.jsx');
+const AgentConsole = lazyPanel(loadAgents, '运行面板');
+const AgentFields = lazyPanel(loadAgents, 'Agent 配置', 'AgentFields');
+const loadCitations = () => import('./Citations.jsx');
+const Citations = lazyPanel(loadCitations, '引用', 'Citations');
+const CitedReport = lazyPanel(loadCitations, '报告', 'CitedReport');
 
 const kinds = {
   kb: ['知识库', BookOpen], agent: ['Agent', Bot],

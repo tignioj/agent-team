@@ -1,18 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Box, Cloud, Container, PowerOff, Server } from 'lucide-react';
-import { api, Confirm } from './ui.jsx';
+import { api, Confirm, providerName } from './ui.jsx';
 import './sandbox.css';
 
 const choices = [
-  ['', '不接入', PowerOff, '关闭本空间的脚本执行能力。'],
-  ['docker', '本地 Docker', Container, '在部署同域的主机上启动临时容器。'],
-  ['remote-docker', '远程 Docker', Server, '通过 SSH 在独立主机上启动临时容器。'],
-  ['cubesandbox', 'CubeSandbox', Cloud, '按部署方指定的模板创建临时环境。'],
+  ['', PowerOff, '关闭本空间的脚本执行能力。'],
+  ['docker', Container, '在部署同域的主机上启动临时容器。'],
+  ['remote-docker', Server, '通过 SSH 在独立主机上启动临时容器。'],
+  ['cubesandbox', Cloud, '按部署方指定的模板创建临时环境。'],
 ];
-
-export function providerName(provider) {
-  return choices.find(([key]) => key === provider)?.[1];
-}
 
 function Settings({ path, current, saved }) {
   const [provider, setProvider] = useState(current.provider ?? '');
@@ -30,12 +26,12 @@ function Settings({ path, current, saved }) {
     <div className="list-item stack">
       {current.providers ? <>
         <div className="sandbox-options" role="radiogroup" aria-label="沙箱服务">
-          {choices.map(([key, name, Icon, text]) => {
+          {choices.map(([key, Icon, text]) => {
             const disabled = !!key && !current.providers.includes(key);
             return <label key={key} className={'sandbox-choice' + (disabled ? ' unavailable' : '')}>
               <input type="radio" name="sandbox" value={key} checked={provider === key} disabled={disabled}
                 onChange={() => setProvider(key)} />
-              <span><strong className="row"><Icon size={17} />{name}</strong>
+              <span><strong className="row"><Icon size={17} />{providerName(key)}</strong>
                 <small className="muted">{disabled ? '部署方未配置' : text}</small>
               </span>
             </label>;
