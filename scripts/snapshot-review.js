@@ -1,5 +1,6 @@
 import { closeSync, openSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { restoredPublications } from './snapshot-publications.js';
 
 // Only named, successful events go into the checklist. Audit detail, names,
 // credentials, tool arguments and request bodies never belong in the output.
@@ -110,7 +111,8 @@ export function reviewSnapshots(earlier, later, report) {
     db.prepare('ATTACH DATABASE ? AS recent').run(later);
     db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF');
     const range = checkpoint(db);
-    const counts = { identities: 0, access: 0, content: 0, execution: 0, external_writes: 0, restored_records: 0 };
+    const counts = { identities: 0, access: 0, content: 0, execution: 0,
+      external_writes: 0, restored_records: 0, restored_publications: 0 };
     if (report) output = openSync(report, 'wx', 0o600);
     const record = (kind, row) => {
       counts[kind]++;
@@ -124,6 +126,7 @@ export function reviewSnapshots(earlier, later, report) {
     }
     for (const row of writes(db)) record('external_writes', row);
     for (const row of restoredRecords(db, range.backup_event)) record('restored_records', row);
+    for (const row of restoredPublications(db, range.backup_event)) record('restored_publications', row);
     return { ...range, counts, details: !!report };
   } finally {
     if (output !== undefined) closeSync(output);

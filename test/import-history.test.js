@@ -32,6 +32,10 @@ test('新旧快照核对批量导入、更新、移除和重新导入，不把�
   const sync = version => request(owner, 'POST', endpoint + '/sync', { ...local, version });
   assert.deepEqual(await sync(2), { changed: 2, version: 3 });
   assert.deepEqual(await sync(3), { changed: 0, version: 3 });
+  const hub = await request(owner, 'POST', '/hubs', { ...local, name: '共享演练' });
+  await request(owner, 'POST', '/resources/' + kb.id + '/grants',
+    { shared_id: hub.id, resource_version: 3, access: 'read', can_download: false });
+  await backup(db, path + '.shared');
   records = [{ ...b, scope: 'local' }, c];
   assert.deepEqual(await sync(3), { changed: 3, version: 4 });
   records.push(a);
@@ -39,6 +43,8 @@ test('新旧快照核对批量导入、更新、移除和重新导入，不把�
   const prior = path + '.prior', good = path + '.good';
   await backup(db, good);
   await cli('verify', good);
+  const compared = await cli('review', path + '.shared', good);
+  assert.equal(JSON.parse(compared.stdout).counts.restored_publications, 0, '恢复时外部来源会统一暂停');
   await request(owner, 'DELETE', endpoint, { ...local, version: 5 });
   await backup(db, path + '.closed');
   await cli('verify', path + '.closed');

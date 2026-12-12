@@ -31,7 +31,7 @@ function upstream(req, res) {
   } else res.writeHead(404).end();
 }
 
-async function sharing({ owner, invite, local, here }, kb) {
+async function sharing({ owner, invite, local, here, idle }, kb, doc) {
   const partner = await invite(2, null);
   const team = await partner.post('/spaces', { name: '产品' });
   const hub = await owner.post('/hubs', { ...local, name: '政策协作' });
@@ -50,12 +50,23 @@ async function sharing({ owner, invite, local, here }, kb) {
     await partner.get(kb + '/download' + shared, 403);
     await partner.get(kb + here, 403);
   };
+  const restrict = async () => {
+    await owner.api('PUT', kb + '/documents/' + doc.id, { ...local, version: 2,
+      name: '政策.md', content: '保修期两年。', scope: 'local' });
+    // The grant still selects v2, but a later local-only revision protects
+    // older publications immediately, even before the new index is ready.
+    const result = await partner.get(kb + '/documents/search' + shared + '&q=保修期');
+    assert.equal(result.version, 2);
+    assert.deepEqual(result.results, []);
+    await partner.get(kb + '/documents/' + doc.id + shared, 404);
+    await until(idle, '本地修订索引');
+  };
   const revoke = async () => {
     await owner.api('DELETE', '/grants/' + grant.id, { version: grant.version });
     await partner.get(kb + '/documents/search' + shared + '&q=保修期', 403);
   };
   await check();
-  return { partner, check, revoke, grant };
+  return { partner, check, restrict, revoke, grant };
 }
 
 // Repeat only the two intentional deletions in the isolated drill. Never
@@ -97,7 +108,7 @@ async function prepare(state) {
   const library = '/resources/' + kb.id;
   const doc = await owner.post(library + '/documents', { ...local, version: 1, name: '政策.md', content: '保修期两年。' });
   await until(idle, '准备资料');
-  const sharingPlan = await sharing(state, library);
+  const sharingPlan = await sharing(state, library, doc);
   const config = { AGENT_MODEL_TENANT_ID: tenant.id, AGENT_MODEL_NAME: 'local-fixture', AGENT_MODEL_URL: origin + '/model',
     AGENT_TOOLS: JSON.stringify([{ ...local, tenant_id: tenant.id, kind: 'api', mode: 'write', id: 'ticket',
       name: '合成工单', url: origin + '/write', parameters: [{ name: 'title', type: 'text' }] }]) };
@@ -148,6 +159,7 @@ async function verifyBusiness(state, plan, marker, lateWrite) {
   // A later revocation is absent from a point-in-time backup. Reapply it
   // inside the isolated drill before considering the instance usable.
   await sharingPlan.check();
+  await sharingPlan.restrict();
   await sharingPlan.revoke();
   await plan.personal.erase();
   assert.equal((await owner.get('/resources' + here)).some(row => row.id === marker.id), false);
@@ -214,6 +226,7 @@ async function run(state) {
   assert.equal(snapshot.includes(credential), false);
   assert.equal((await stat(backup)).mode & 0o777, 0o600);
   const marker = await resource('file', '备份后新建的标记');
+  await plan.sharingPlan.restrict();
   await plan.sharingPlan.revoke();
   await plan.personal.erase();
   const lateWrite = await plan.submit();
@@ -234,6 +247,11 @@ async function run(state) {
   const rows = (await readFile(details, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.ok(rows.some(row => row.action === 'grant.revoke' && row.target_id === plan.sharingPlan.grant.id));
   assert.ok(rows.some(row => row.action === 'resource.create' && row.resource_id === marker.id));
+  const exposed = rows.filter(row => row.kind === 'restored_publications');
+  assert.equal(exposed.length, 1);
+  assert.deepEqual([exposed[0].grant_id, exposed[0].target_id, exposed[0].resource_version, exposed[0].restricted_at_version],
+    [plan.sharingPlan.grant.id, plan.doc.id, 2, 3]);
+  assert.ok(rows.some(row => row.event_id === exposed[0].event_id && row.action === 'document.update'));
   const personal = rows.filter(row => row.kind === 'restored_records');
   assert.deepEqual(personal.map(row => [row.record_type, row.target_id, row.change, row.backup_conversations]), [
     ['conversation', plan.personal.removed.id, 'missing', 1],
@@ -253,7 +271,7 @@ async function run(state) {
   assert.deepEqual(calls, { model: 1, writes: [plan.write.id, lateWrite.id], catalog: 2 });
   return { node: process.version, snapshot_bytes: snapshot.length, backup_ms, verify_ms, after_backup_ms, backup_start_to_crash_ms,
     restore_ms, verify_restored_ms, service_ready_ms, review_ms, business_checked_ms, source_revalidated_ms: ms(crash),
-    missing_markers: 1, revocations_reapplied: 1, personal_deletions_reapplied: personal.length,
+    missing_markers: 1, revocations_reapplied: 1, restrictions_reapplied: exposed.length, personal_deletions_reapplied: personal.length,
     interrupted_steps: 1, reconciled_writes: writes.length,
     replayed_requests: calls.model + calls.writes.length - 3 };
 }
@@ -262,5 +280,5 @@ const outcome = await drill(run, upstream);
 if (values.json) console.log(JSON.stringify(outcome));
 else {
   console.log('临时双团队恢复演练已通过，时间单位为毫秒。', outcome);
-  console.log('旧登录已失效，已补做备份后的撤权和个人数据删除。中断的群步骤保留进度，已核对模拟写入，已用新凭据重验同步。');
+  console.log('旧登录已失效，已补做文档范围收紧、撤权和个人数据删除。中断的群步骤保留进度，已核对模拟写入，已用新凭据重验同步。');
 }
