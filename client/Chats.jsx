@@ -192,14 +192,13 @@ function Transcript({ room, me, spaceId, earlier, older, latest, forceScroll, qu
 
 const agentKey = a => a.id + '/' + a.version + (a.sandbox ? '/' + a.sandbox.version : '');
 
-export function ChatComposer({ room, path, sent, hidden, quote, clearQuote }) {
+export function ChatComposer({ room, path, sent, hidden, quote, lostQuote, clearQuote }) {
   const [target, setTarget] = useState('');
   const [sandbox, setSandbox] = useState(false);
   const [text, setText] = useState('');
   const [keyword, setKeyword] = useState('');
   const [consent, setConsent] = useState(false);
   const [include, setInclude] = useState(false);
-  useEffect(() => { setInclude(false); setConsent(false); }, [quote?.id, target, sandbox]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const agent = room.agents.find(a => agentKey(a) === target);
@@ -207,10 +206,15 @@ export function ChatComposer({ room, path, sent, hidden, quote, clearQuote }) {
   const scriptOnly = agent?.sources_count === 0;
   const runScript = !!agent?.sandbox && (scriptOnly || sandbox);
   const blocked = target && (!agent?.can_run || (sandbox && !agent?.sandbox) || (scriptOnly && !runScript));
+  useLayoutEffect(() => {
+    setInclude(false);
+    setConsent(false);
+  }, [quote?.id, lostQuote, target, sandbox, blocked, room.version]);
   const limit = !agent ? 4000 : model ? 1000 : runScript ? 8000 : 80;
   const prompt = !agent ? '发送群消息' : model ? (runScript ? '描述需要用 Python 完成的任务' : '输入任务说明')
     : runScript ? '输入 Python 脚本，例如 print(sum(range(10)))' : '输入检索关键词，例如「保修期」';
-  const ready = !busy && !blocked && !!text.trim() && text.length <= limit && (!model || consent);
+  const unavailable = !!(busy || blocked || lostQuote);
+  const ready = !unavailable && !!text.trim() && text.length <= limit && (!model || consent);
 
   async function send(event) {
     event.preventDefault();
@@ -218,8 +222,9 @@ export function ChatComposer({ room, path, sent, hidden, quote, clearQuote }) {
     setBusy(true);
     setError('');
     setConsent(false);
+    setInclude(false);
     try {
-      const body = { content: text };
+      const body = { content: text, chat_version: room.version };
       if (quote) body.reply_to = quote.id;
       if (quote && include && model && !runScript) body.include_quote = true;
       if (agent) {
@@ -241,8 +246,9 @@ export function ChatComposer({ room, path, sent, hidden, quote, clearQuote }) {
   }
 
   return <form className="chat-composer" hidden={hidden} onSubmit={send}>
-    {quote && <div className="row between chat-quote">
-      <span>{quote.name} · {quote.content.slice(0, 100)}</span>
+    {(quote || lostQuote) && <div className="row between chat-quote">
+      {lostQuote ? <span className="error" role="alert">引用已失效，请重新选择消息，或取消引用并核对草稿后发送。</span>
+        : <span>{quote.name} · {quote.content.slice(0, 100)}</span>}
       <button className="text-btn" type="button" onClick={clearQuote} disabled={busy}>取消引用</button>
     </div>}
     <div className="row chat-target">
@@ -273,9 +279,9 @@ export function ChatComposer({ room, path, sent, hidden, quote, clearQuote }) {
         }
       }} />
     {quote && model && !runScript && <label className="row chat-consent">
-      <input type="checkbox" checked={include} disabled={busy} onChange={e => { setInclude(e.target.checked); setConsent(false); }} />
+      <input type="checkbox" checked={include} disabled={unavailable} onChange={e => { setInclude(e.target.checked); setConsent(false); }} />
       同时把引用的消息发给模型作为背景（最多 4000 字）</label>}
-    {model && <label className="row chat-consent"><input type="checkbox" required checked={consent} disabled={busy}
+    {model && <label className="row chat-consent"><input type="checkbox" required checked={consent} disabled={unavailable}
       onChange={e => setConsent(e.target.checked)} />{runScript ? '允许将任务发送至模型服务并在沙箱中执行生成的 Python 脚本' : '允许将本次任务和命中资料发送至模型服务'}</label>}
     {(blocked || error) && <p className="error" role="alert">{blocked ? '当前无法调用此 Agent，请重新选择。' : error}</p>}
     <div className="row between chat-send">
@@ -290,18 +296,25 @@ export function ChatComposer({ room, path, sent, hidden, quote, clearQuote }) {
 function ChatRoom({ base, id, me, spaceId, updated, notify, openArtifact, revision }) {
   const path = base + '/' + id;
   const [dialog, setDialog] = useState(null);
-  const [quotedId, quote] = useState(null);
+  const [selection, setSelection] = useState(null);
+  const quote = id => setSelection(id ? { id } : null);
   const [history, setHistory] = useState([]);
   const forceScroll = useRef(false);
   const page = path + (history.length ? '?before=' + history.at(-1) : '');
   const state = useChatData(page, 4000, revision, true);
   const room = state.data;
+  const quoted = selection && !selection.lost && room?.messages.find(m => m.id === selection.id && !m.restricted);
+  // A draft bound to a message must never silently become an unguarded
+  // message, including when the original falls out of the current page.
+  const lostQuote = !!selection && !quoted;
+  useLayoutEffect(() => {
+    if (room && state.path === path && lostQuote && !selection.lost) setSelection({ lost: true });
+  }, [room, state.path, path, lostQuote, selection]);
   function refresh() {
     state.refresh();
     updated();
   }
   if (!room) return <Loading state={state} />;
-  const quoted = room.messages.find(m => m.id === quotedId && !m.restricted);
   const pending = room.tasks.filter(t => !t.restricted && !['done', 'cancelled'].includes(t.status)).length;
   return <section className="chat-room">
     <header className="row between">
@@ -316,7 +329,7 @@ function ChatRoom({ base, id, me, spaceId, updated, notify, openArtifact, revisi
       <Transcript key={page} room={room} me={me} spaceId={spaceId} forceScroll={forceScroll} earlier={history.length > 0}
         quote={quote} task={messageId => setDialog({ tasks: true, messageId })}
         older={before => setHistory(before ? [...history, before] : history.slice(0, -1))} latest={() => setHistory([])} />}
-    <ChatComposer hidden={history.length > 0 || state.path !== page} room={room} path={path} quote={quoted} clearQuote={() => quote(null)} sent={() => {
+    <ChatComposer hidden={history.length > 0 || state.path !== page} room={room} path={path} quote={quoted} lostQuote={lostQuote} clearQuote={() => quote(null)} sent={() => {
       quote(null);
       forceScroll.current = true;
       setHistory([]);

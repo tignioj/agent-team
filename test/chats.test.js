@@ -115,7 +115,12 @@ test('群内禁用仅影响指定成员和 Agent，阅读结果仍校验各自�
   await call(owner.cookie, 'PUT', chat, { ...group, version: 3 });
   await send(editor, ask, 403);
   await access(owner, 4, true);
-  await send(editor, ask);
+  const before = (await detail(editor)).messages.length;
+  await send(editor, { ...ask, chat_version: 1 }, 409);
+  await send(editor, { content: '失效的草稿', chat_version: 1 }, 409);
+  await send(editor, { content: '失效的草稿', chat_version: null }, 409);
+  assert.equal((await detail(editor)).messages.length, before);
+  await send(editor, { ...ask, chat_version: 5 });
   const acl = '/resources/' + agent.id + '/members/' + editor.id;
   await call(owner.cookie, 'PUT', acl, { version: 0, access: 'read', can_run: false });
   await send(editor, ask, 403);

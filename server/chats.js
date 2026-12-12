@@ -144,10 +144,11 @@ async function send(req, res) {
   const body = req.body;
   const agentId = body.agent_id;
   const allowed = agentId == null ? ['content', 'reply_to'] : ['content', 'agent_id', 'version', 'confirm_model', 'q', 'use_sandbox', 'sandbox_version', 'reply_to', 'include_quote'];
-  if (Object.keys(body).some(k => !allowed.includes(k))) fail(400, '群聊消息包含不支持的字段');
+  if (Object.keys(body).some(k => k !== 'chat_version' && !allowed.includes(k))) fail(400, '群聊消息包含不支持的字段');
   if (agentId == null) {
     return res.json(withSession(req, () => {
-      chatFor(req);
+      const chat = chatFor(req);
+      if (body.chat_version !== undefined) checkVersion(chat, body.chat_version);
       const parent = body.reply_to == null ? null : messagesFor(req).requireMessage(body.reply_to);
       return append(req, requiredText(body.content, '消息', 4000), null, false, [], parent);
     }));
@@ -155,6 +156,7 @@ async function send(req, res) {
   const { chat, config, content, parent } = withSession(req, () => {
     requiredText(agentId, 'Agent');
     const chat = checkAgent(req, agentId);
+    if (body.chat_version !== undefined) checkVersion(chat, body.chat_version);
     requireResource(req.user, space(req), agentId);
     if (!Number.isSafeInteger(body.version)) fail(400, '请指定 Agent 版本');
     if (body.use_sandbox && body.q) fail(400, '沙箱任务不能同时检索资料');
