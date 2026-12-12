@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { workspace, enableModel } from './workspace.js';
 import { estimateCost } from '../shared/task-comparison.ts';
+import { readRound } from '../scripts/pilot-rounds.js';
 
 async function trial(t, suffix, lead = 'owner') {
   const state = await workspace(t, suffix);
@@ -93,7 +94,15 @@ test('同类任务按原始分组比较，首轮退回后再通过不算首轮�
   const changedGroup = data.groups.find(g => g.label === '例外').summary;
   assert.deepEqual([changedGroup[1].replanned, changedGroup[1].cancelled, changedGroup[0].tasks], [1,1,0]);
   assert.equal(data.overall[0].pending, 1);
-  const [manualCsv, singleCsv, multiCsv] = parse(await download(owner, { ...data, overall: sample.summary }, '保修'));
+  const exported = await download(owner, { ...data, overall: sample.summary }, '保修');
+  const [manualCsv, singleCsv, multiCsv] = parse(exported);
+  const round = readRound(exported.csv);
+  assert.equal(round.info.total, 3);
+  assert.equal(round.groups.manual.return_reasons.unclassified, 1);
+  assert.equal(round.groups.single.tokens_per_task, 246);
+  assert.equal(round.groups.multi.tokens_per_task, null);
+  assert.equal(round.groups.multi.attempts, 3);
+  assert.equal(round.groups.multi.failures, 1);
   assert.equal(manualCsv['重做 P50（毫秒）'], '1500');
   assert.equal(manualCsv['首轮通过率（%）'], '0');
   assert.equal(manualCsv['完整总 Token'], '0');

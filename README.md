@@ -38,6 +38,7 @@ npm start
 - `npm run eval:business -- --team support --packet-out output/evaluation/support.json` [导出售后组可见的题目和片段](docs/evaluation.md#分团队导出问题和导入回答)。先创建受控输出目录，在副本中作答和复核，分开统计检索命中、回答引用、事实支持和拒答。用 `--baseline-answers` [对照同一批片段上的两版回答](docs/evaluation.md#对照两版回答)。
 - `npm run eval:review` 生成[离线作答与复核页](docs/evaluation.md#在浏览器中离线作答)。答题人打开 `--packet-out` 导出的题目和可见片段，逐题作答，支持中途下载进度。评审人另用 [`--review-out` 生成的表](docs/evaluation.md#人工复核)核对事实与依据，下载后用 `--review-in` 复算。
 - `npm run eval:onboarding -- first-answer-*.json` 在本机[汇总首次问答试点](docs/collaboration.md#记录试点结果)，分开统计耗时、指导步骤、人工判断和中止原因。
+- `npm run eval:pilot -- round-1.csv round-2.csv` 在本机[对比两轮群任务汇总](docs/collaboration.md#在本地对比两轮汇总)，按初始流程展示首次验收、完成耗时和用量差异。
 - `npm run bench:workspace` 在合成内存数据库中测量资源鉴权、分页、精确匹配和组合检索耗时。外部工具上线前可用 `npm run tools:check` 离线检查配置。
 - `npm run bench:reports` 测量[报告列表和群任务读取](docs/evaluation.md#报告列表与群任务)，检查撤权后报告和受限任务是否一起隐藏。
 - `npm run bench:concurrent` 启动临时磁盘库和本机模拟上游，比较[有无后台任务的并发请求](docs/operations.md#并发演练)，校验搜索、引用、同步、索引和导出结果。
