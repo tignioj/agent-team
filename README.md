@@ -34,6 +34,7 @@ npm start
 - `npm run typecheck` 检查共享 TypeScript 契约、权限计算和排序逻辑。
 - `npm test` 使用隔离数据库、本地模拟服务和组件渲染测试。默认跳过依赖真实 Docker 的测试。
 - `npm run eval:retrieval` 单独运行含角色、快照和无答案情形的 42 题[检索评测](docs/evaluation.md)。
+- `npm run eval:business -- --split all` 用两支团队的 48 道合成问题跑真实本地摘录和权限检查。可[导入脱敏题并逐条复核](docs/evaluation.md#按可见原文评测业务问题)，单独看文档召回、引文覆盖和人工判断。
 - `npm run bench:workspace` 在合成内存数据库中测量资源鉴权、分页、精确匹配和组合检索耗时。外部工具上线前可用 `npm run tools:check` 离线检查配置。
 - 首次运行浏览器回归前用 `npx playwright install --only-shell chromium` 安装浏览器，再运行 `npm run test:browser`。设置 `SANDBOX_DOCKER_TEST=1` 可验证真实容器中的文件分析与表格导出。
 - `APP_DOCKER_TEST=1 npm test` 额外启动临时容器验证部署与回滚，需要可用的 Docker 和本地 `node:24-bookworm-slim` 镜像。正常运行时用 `APP_DOCKER=1 npm start` 开启应用服务。

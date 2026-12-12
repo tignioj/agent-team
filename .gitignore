@@ -11,4 +11,5 @@ backups/
 *.sources.key
 .playwright-cli/
 output/playwright/
+output/evaluation/
 .DS_Store

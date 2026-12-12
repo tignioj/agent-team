@@ -8,9 +8,15 @@ const { db, digest, id } = await import('../server/core.js');
 const { processNextJob } = await import('../server/resources.js');
 
 export async function setup(t) {
+  const { close, ...helpers } = await isolatedServer();
+  t.after(close);
+  return helpers;
+}
+
+export async function isolatedServer() {
   const server = createApp().listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => new Promise(resolve => server.close(resolve)));
+  const close = () => new Promise(resolve => server.close(resolve));
   const base = 'http://127.0.0.1:' + server.address().port + '/api';
 
   async function request(cookie, method, path, body, expectedStatus = 200) {
@@ -40,5 +46,5 @@ export async function setup(t) {
     return { id: user, tenant_id: tenant, cookie: 'team_sid=' + token };
   }
 
-  return { db, call, request, account, processNextJob, base };
+  return { db, call, request, account, processNextJob, base, close };
 }

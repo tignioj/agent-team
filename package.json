@@ -13,6 +13,7 @@
     "test": "node --test test/*.test.js",
     "test:browser": "npm run build && node --test test/browser/*.test.js",
     "eval:retrieval": "node --test test/retrieval-eval.test.js test/retrieval-multiterm.test.js",
+    "eval:business": "node scripts/evaluate-business.js",
     "bench:workspace": "node scripts/benchmark.js",
     "tools:check": "node scripts/check-tools.js",
     "db:backup": "node scripts/database.js backup",
