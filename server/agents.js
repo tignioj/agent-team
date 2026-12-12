@@ -16,16 +16,18 @@ import { fileJob, materializeFile, registerFiles, rememberOutput } from './agent
 import { citationNumbers, coverageNotice, indexWarning } from '../shared/evidence.ts';
 import registerConversations, { personalContext, privateMatches, saveTurn } from './conversations.js';
 import registerPreviews, { rememberPreview } from './run-previews.js';
+import registerAgentUpdates, { updatedConfig } from './agent-updates.js';
 
-function authorize(req, check) {
+function authorize(req, check, updates) {
   check?.();
   const { user, body } = req;
   const path = context(body);
   const resource = requireResource(user, path, req.params.id);
   if (resource.kind !== 'agent' || !resource.can_run) fail(403, '没有运行该 Agent 的权限');
   checkVersion(resource, body.version);
-  const config = agentConfig(user, resource.id, resource.version);
-  if (!config) fail(409, '请先配置 Agent 能力');
+  const stored = agentConfig(user, resource.id, resource.version);
+  if (!stored) fail(409, '请先配置 Agent 能力');
+  const config = updates ? updatedConfig(user, path, resource, stored, updates) : stored;
   const scope = executionScope(user, path, resource, config);
   const output = body.output ?? 'preview';
   if (body.use_sandbox === true) {
@@ -104,12 +106,12 @@ function retrieve(auth, terms) {
     ? '候选片段较多，单个检索词在每个知识库最多对 512 个片段排序。如需进一步核实，请缩小检索范围。' : '' };
 }
 
-function prepare(req, { check, sessionId, background = [] }) {
+function prepare(req, { check, sessionId, background = [], updates }) {
   const { user, body } = req;
   const allowed = ['space_id', 'shared_id', 'version', 'q', 'task', 'output', 'name', 'confirm_model',
     'use_sandbox', 'session_id', 'sandbox_version', 'memory_refs', 'attachment', 'conversation', 'tool_result', 'file_job'];
   if (Object.keys(body).some(key => !allowed.includes(key))) fail(400, '不支持在运行时修改权限、数据源或工具');
-  const auth = authorize(req, check);
+  const auth = authorize(req, check, updates);
   const { path, resource, config, output, sandbox, personal } = auth;
   const name = output === 'preview' ? null : requiredText(body.name, '产物名称');
   const task = sandbox && config.engine === 'local' ? requiredText(body.task, 'Python 脚本', 8000)
@@ -129,12 +131,14 @@ function prepare(req, { check, sessionId, background = [] }) {
   const { matches, notice } = q === null ? { matches: [] } : retrieve({ ...auth, user }, terms ?? [q]);
   const key = id();
   db.prepare(`INSERT INTO agent_runs(id, tenant_id, space_id, source_id, shared_id, user_id,
-    agent_id, agent_version, engine, hits, use_sandbox, conversation_id, tool_result_id, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'running')`)
+    agent_id, agent_version, engine, hits, use_sandbox, conversation_id, tool_result_id, binding_trial, status)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'running')`)
     .run(key, user.tenant_id, path.space_id, resource.space_id, path.shared_id, user.id,
-      resource.id, resource.version, config.engine, matches.length, Number(!!sandbox), personal?.thread?.id ?? null, body.tool_result ?? null);
+      resource.id, resource.version, config.engine, matches.length, Number(!!sandbox), personal?.thread?.id ?? null,
+      body.tool_result ?? null, Number(!!updates));
   const event = { ...path, resource_id: resource.id, version: resource.version, target_id: key };
-  audit(req, 'agent.start', { ...event, detail: config.engine + ' · ' + (sandbox ? '沙箱' : output) });
-  const run = { ...auth, user, matches, notice, name, q, task, key, event, check, terms,
+  audit(req, 'agent.start', { ...event, detail: config.engine + ' · ' + (updates ? '版本试问' : sandbox ? '沙箱' : output) });
+  const run = { ...auth, user, matches, notice, name, q, task, key, event, check, terms, updates,
     background: personal?.history ?? background };
   if (run.files) {
     if (sessionId) fail(400, '群聊会话不能访问临时文件');
@@ -229,7 +233,7 @@ async function sandboxAnswer(req, run) {
 function recheck(req, run) {
   if (!db.prepare(`SELECT 1 FROM agent_runs WHERE id=? AND status='running'
     AND created_at>datetime('now','-2 minutes')`).get(run.key)) fail(409, '任务已结束');
-  const current = authorize(req, run.check);
+  const current = authorize(req, run.check, run.updates);
   if (current.sandbox?.version !== run.sandbox?.version) fail(403, '运行期间沙箱配置已变更');
   if (current.resource.grant_id !== run.resource.grant_id || current.limit < run.matches.length ||
       current.sources.some((s, i) => s.grant !== run.sources[i].grant)) fail(403, '运行期间授权已变更');
@@ -326,6 +330,7 @@ export async function runAgent(req, options = {}) {
 
 export default function registerAgents(app) {
   registerAgentConfig(app);
+  registerAgentUpdates(app, runAgent);
   registerConversations(app);
   registerPreviews(app);
   registerTools(app);
@@ -336,7 +341,7 @@ export default function registerAgents(app) {
     const path = context(req.query);
     const resource = requireResource(req.user, path, req.params.id);
     if (!resource.can_run) fail(403, '没有运行该 Agent 的权限');
-    return db.prepare(`SELECT id, agent_version, engine, use_sandbox, hits, interrupted, stage,
+    return db.prepare(`SELECT id, agent_version, engine, use_sandbox, binding_trial, hits, interrupted, stage,
       (SELECT count(*) FROM agent_model_calls WHERE run_id=agent_runs.id) AS model_calls,
       (SELECT sum(total_tokens) FROM agent_model_calls WHERE run_id=agent_runs.id) AS tokens,
       CASE WHEN stopped_by IS NOT NULL THEN 'stopped' WHEN status='running' AND created_at<=datetime('now','-2 minutes') THEN 'failed' ELSE status END AS status,

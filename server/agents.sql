@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   agent_version INTEGER NOT NULL,
   engine TEXT NOT NULL,
   use_sandbox INTEGER NOT NULL DEFAULT 0 CHECK(use_sandbox IN (0,1)),
+  binding_trial INTEGER NOT NULL DEFAULT 0 CHECK(binding_trial IN (0,1)),
   hits INTEGER NOT NULL,
   output_id TEXT,
   status TEXT NOT NULL CHECK(status IN ('running','completed','failed')),

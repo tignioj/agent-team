@@ -361,10 +361,10 @@ function ChatRoom({ base, id, me, spaceId, updated, notify, openArtifact, revisi
   </section>;
 }
 
-function TaskInbox({ base, me, spaceId, openArtifact, notify, close, updated }) {
+export function TaskInbox({ base, me, spaceId, openArtifact, notify, close, updated, initialTask }) {
   const [filter, setFilter] = useState('all');
   const [pages, setPages] = useState([]);
-  const [selected, select] = useState(null);
+  const [selected, select] = useState(initialTask ?? null);
   const page = base + '/inbox?' + new URLSearchParams({ filter, ...(pages.length && { after: pages.at(-1) }) });
   const path = selected ? base + '/' + selected.chat_id : page;
   const state = useChatData(path, selected ? 4000 : 12000);
@@ -374,12 +374,13 @@ function TaskInbox({ base, me, spaceId, openArtifact, notify, close, updated }) 
       setPages([]); notify('待办或权限已变化，已返回首页');
     }
   }, [selected, pages.length, state.path, state.status, path, notify]);
-  const back = () => select(null);
+  const back = initialTask ? close : () => select(null);
+  const backLabel = initialTask ? '返回工作台' : '返回我的待办';
   if (selected && data) return <ChatTasks room={data} taskId={selected.id} refresh={updated}
-    {...{ path, me, spaceId, openArtifact, back, close }} />;
+    {...{ path, me, spaceId, openArtifact, back, backLabel, close }} />;
   return <Modal title="我的待办" wide onClose={close}>
     <div className="task-board stack">
-      {selected ? <button className="text-btn" onClick={back}>返回我的待办</button> :
+      {selected ? <button className="text-btn" onClick={back}>{backLabel}</button> :
         <div className="row inbox-filters">
           {Object.entries({ all: '全部', work: '待我处理', review: '待我验收' }).map(([key, label]) =>
             <button key={key} aria-pressed={filter === key} className="btn small"

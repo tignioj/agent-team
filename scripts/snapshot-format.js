@@ -55,5 +55,6 @@ export function snapshotFormat(db) {
       throw new Error('全文索引结构异常');
     }
   }
-  return { indexed: last >= 0, legacy: last < groups.length - 1 || !columns('data_connections').has('policy_version') };
+  return { indexed: last >= 0, legacy: last < groups.length - 1 ||
+    !columns('data_connections').has('policy_version') || !columns('agent_runs').has('binding_trial') };
 }

@@ -159,11 +159,11 @@ function HistoryDialog({ item, path, close, manage, restore }) {
   </Modal>;
 }
 
-export default function Skills({ space, notify, data }) {
+export default function Skills({ space, notify, data, initialTab }) {
   const [items, setItems] = useState([]);
   const [settings, setSettings] = useState(null);
   const [dialog, setDialog] = useState(null);
-  const [tab, setTab] = useState('skills');
+  const [tab, setTab] = useState(initialTab === 'tools' && space.role !== 'viewer' ? 'tools' : 'skills');
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
   const path = '/spaces/' + space.id;

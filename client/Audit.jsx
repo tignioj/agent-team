@@ -12,6 +12,7 @@ const operations = {
   'oidc.provision': '单点登录加入企业', 'oidc.link': '绑定企业身份',
   'skill.create': '创建技能', 'skill.update': '更新技能', 'skill.enable': '启用技能', 'skill.disable': '停用技能',
   'agent.model': '调用模型', 'agent.start': '启动 Agent', 'agent.complete': '完成 Agent 任务', 'agent.failed': 'Agent 任务失败',
+  'agent.rebind': '更新知识库绑定',
   'agent.stop': '停止 Agent 任务', 'agent.interrupted': '服务重启中断任务',
   'memory.change': '维护记忆', 'conversation.create': '创建对话', 'conversation.delete': '删除对话',
   'chat.task': '更新群任务', 'chat.transfer': '移交群主',

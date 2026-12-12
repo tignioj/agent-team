@@ -258,7 +258,7 @@ function Documents({ resource, context, reload, notify, base, query, tab, setTab
 
 export default function Knowledge(props) {
   const { resource, context } = props;
-  const [tab, setTab] = useState('docs');
+  const [tab, setTab] = useState(props.initialTab === 'connect' && resource.can_manage_connectors ? 'connect' : 'docs');
   const base = '/resources/' + resource.id + '/documents';
   const query = new URLSearchParams({ ...context, version: resource.version }).toString();
   // A local KB revision does not invalidate an in-memory draft. A changed

@@ -97,7 +97,7 @@ function activity(req) {
   const { user, params: { spaceId } } = req;
   const owner = member(req).role === 'owner';
   const rows = db.prepare(`SELECT r.id, r.created_at, r.agent_id, r.agent_version, r.engine, r.use_sandbox,
-      r.user_id, r.space_id, r.source_id, r.shared_id,
+      r.user_id, r.space_id, r.source_id, r.shared_id, r.binding_trial,
       (SELECT count(*) FROM agent_model_calls WHERE run_id=r.id) AS model_calls
     FROM agent_runs r WHERE r.tenant_id=? AND (r.space_id=? OR r.source_id=?)
       AND (? OR (r.space_id=? AND r.user_id=?))
@@ -112,6 +112,7 @@ function activity(req) {
     return {
       id: row.id, created_at: row.created_at, agent_version: row.agent_version, engine: row.engine,
       ...(row.use_sandbox && { use_sandbox: true }),
+      ...(row.binding_trial && { binding_trial: true }),
       name: agent?.version === row.agent_version ? agent.name : null,
       own: row.user_id === user.id, model_calls: row.model_calls,
       side: row.space_id === row.source_id ? 'local' : source ? 'incoming' : 'outgoing',

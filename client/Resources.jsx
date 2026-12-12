@@ -203,7 +203,7 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
         {resource.table && <TableInsight table={resource.table} {...{ resource, context }} />}
         {kb ? <>
           {expanded && !!resource.content && <pre className="resource-content kb-description">{resource.content}</pre>}
-          <Knowledge {...{ resource, context, reload, notify }} guided={selection.guided}
+          <Knowledge {...{ resource, context, reload, notify }} guided={selection.guided} initialTab={selection.knowledgeTab}
             createAgent={space.role !== 'viewer' && resource.can_search ? () => setSeed({
               name: resource.name, source: { id: resource.id, version: resource.version,
                 shared_id: context.shared_id ?? null, mode: 'search' },
@@ -243,9 +243,9 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
   </>;
 }
 
-export default function Resources({ data, space, sharedId, setSharedId, openHubs, notify, initialId }) {
-  const [selection, setSelection] = useState(initialId ? { id: initialId, tab: 'content' } : null);
-  const [creating, setCreating] = useState(false);
+export default function Resources({ data, space, sharedId, setSharedId, openHubs, notify, initial }) {
+  const [selection, setSelection] = useState(initial?.id ? { tab: 'content', ...initial } : null);
+  const [creating, setCreating] = useState(initial?.create ?? false);
   const [rows, setRows] = useState(null);
   const [pages, setPages] = useState([]);
   const [search, setSearch] = useState('');

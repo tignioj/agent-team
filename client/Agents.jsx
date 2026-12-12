@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useState } from 'react';
 import { BookOpen, Bot, Box, ChevronRight, History, Play, Plus, ShieldCheck } from 'lucide-react';
 import { api, Confirm, formatTime } from './ui.jsx';
 import Report from './Report.jsx';
+import { usePreview } from './usePreview.js';
 import FirstAnswer from './FirstAnswer.jsx';
 import { Citations } from './Citations.jsx';
 import { SkillBindings } from './SkillBindings.jsx';
@@ -141,32 +142,7 @@ export default function AgentConsole({ resource, context, space, history, openAr
   const files = useSandboxFiles({ context, resource, sandbox: ready && sandbox, busy });
   useEffect(() => { if (conversation.privateRun) setOutput('preview'); }, [conversation.privateRun]);
   useEffect(() => { if (!ready) clear(); }, [ready]);
-  useEffect(() => {
-    if (!result?.preview_ms) return;
-    const timer = setTimeout(() => { setResult(null); setError('临时预览已过期'); }, result.preview_ms);
-    return () => clearTimeout(timer);
-  }, [result]);
-  useEffect(() => {
-    if (!ready || !result?.preview_ms) return;
-    const controller = new AbortController();
-    const validate = () => {
-      if (document.hidden) return;
-      api(path + '/' + result.id + '/preview?' + query, { signal: controller.signal }).catch(() => {
-        if (!controller.signal.aborted) {
-          setResult(null);
-          setError('临时预览已过期或无法复核资料权限，已关闭预览。');
-        }
-      });
-    };
-    validate();
-    const timer = setInterval(validate, 30000);
-    document.addEventListener('visibilitychange', validate);
-    return () => {
-      controller.abort();
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', validate);
-    };
-  }, [resource, result, ready, path, query]);
+  usePreview({ resource, result, ready, path, query, setResult, setError });
   useEffect(() => {
     if (!ready) return;
     let active = true, timer;
@@ -299,7 +275,7 @@ export default function AgentConsole({ resource, context, space, history, openAr
       {!!runs.length && <details className="run-history">
         <summary><History size={15} /> 我的运行记录 · 最近 {runs.length} 次</summary>
         {runs.map(row => <div key={row.id} className="row between">
-          <span>{formatTime(row.created_at)} · {row.use_sandbox ? '沙箱执行' : engines[row.engine] + ' · ' + row.hits + ' 条引用'}
+          <span>{formatTime(row.created_at)} · {row.binding_trial ? '版本试问 · ' : ''}{row.use_sandbox ? '沙箱执行' : engines[row.engine] + ' · ' + row.hits + ' 条引用'}
             {row.engine === 'model' && ' · ' + row.model_calls + ' 次请求'}
             {row.tokens != null && ' · 已报告 ' + row.tokens + ' tokens'}</span>
           <span className={'badge ' + (row.status === 'failed' ? 'red' : row.status === 'completed' ? 'green' : 'orange')}>

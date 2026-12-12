@@ -30,6 +30,9 @@ test('来源审核对照旧稿，提交者仅能核对当前授权版本并依�
   const { owner, viewer, editor, local, here, request, path, item, shared, remote, grant, submit, review, detail, db }
     = await collaboration(t, 'review');
   const first = await submit();
+  const board = async (user, target) => (await request(user, 'GET', '/spaces/' + target.space_id + '/workbench')).notifications.items;
+  assert.equal((await board(owner, local))[0].kind, 'review');
+  assert.deepEqual(await board(editor, shared), []);
   const compare = path + '/drafts/' + first.id;
   const stale = { ...shared, version: 2, supersedes: first.id, draft_version: 1 };
   await submit(stale, 409);
@@ -40,6 +43,10 @@ test('来源审核对照旧稿，提交者仅能核对当前授权版本并依�
   await review(first, 'approve', undefined, 409);
   await review(first, 'reject', '  ', 400);
   await review(first, 'reject', '请补充起算日');
+  assert.deepEqual(await board(owner, local), []);
+  assert.equal((await board(editor, shared))[0].shared_id, shared.shared_id);
+  assert.deepEqual(await board(viewer, shared), []);
+  assert.doesNotMatch(JSON.stringify(await board(editor, shared)), /请补充起算日|未发布的第四条/);
   const message = (await detail()).draft_history[0];
   assert.equal(message.resolution_note, '请补充起算日');
   assert.equal(message.unread, 1);
@@ -48,6 +55,7 @@ test('来源审核对照旧稿，提交者仅能核对当前授权版本并依�
   assert.deepEqual((await request(viewer, 'GET', path + remote)).draft_history, []);
   const seen = (id, version) => request(editor, 'POST', path + '/drafts/seen', { ...shared, version, ids: [id] });
   await seen(first.id, 2);
+  assert.deepEqual(await board(editor, shared), []);
   assert.equal((await detail()).draft_history[0].unread, 0);
   const publish = (version, resource_version) => request(owner, 'PUT', '/grants/' + grant.id, { version, resource_version });
   await publish(1, 3);
@@ -66,8 +74,10 @@ test('来源审核对照旧稿，提交者仅能核对当前授权版本并依�
   assert.equal(approved.unread, 1);
   assert.equal((await detail()).version, 3);
   await seen(second.id, 3);
+  assert.deepEqual(await board(editor, shared), []);
   assert.equal((await detail()).draft_history[0].unread, 0);
   await publish(2, 4);
+  assert.equal((await board(editor, shared))[0].kind, 'result');
   assert.equal((await detail()).draft_history[0].unread, 1);
   assert.equal((await request(editor, 'GET', item + remote)).content, merge.content);
   await seen(second.id, 4);

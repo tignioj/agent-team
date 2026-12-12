@@ -48,6 +48,7 @@ export function initialize() {
     addColumn('chat_messages', 'reply_to', 'INTEGER REFERENCES chat_messages(id)');
     addColumn('chat_messages', 'lineage', "TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(lineage))");
     addColumn('agent_runs', 'use_sandbox', 'INTEGER NOT NULL DEFAULT 0 CHECK(use_sandbox IN (0,1))');
+    addColumn('agent_runs', 'binding_trial', 'INTEGER NOT NULL DEFAULT 0 CHECK(binding_trial IN (0,1))');
     addColumn('agent_limits', 'allow_script', 'INTEGER NOT NULL DEFAULT 1 CHECK(allow_script IN (0,1))');
     if (addColumn('resource_versions', 'name', 'TEXT')) {
       db.exec('UPDATE resource_versions SET name = (SELECT name FROM resources WHERE id = resource_id)');

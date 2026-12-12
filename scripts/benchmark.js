@@ -6,11 +6,13 @@ const { initialize, db, digest } = await import('../server/core.js');
 const { visibleResources, requireResource } = await import('../server/resource-access.js');
 const { search } = await import('../server/knowledge.js');
 const { split } = await import('../server/indexing.js');
+const { workbench } = await import('../server/workbench.js');
 initialize();
 
 const actor = { id: 'reader', tenant_id: 'pilot' };
 const path = { space_id: 'support', shared_id: null };
 const count = 3000, documents = 400, rounds = 30;
+const agents = 100, libraries = 250;
 
 function seed() {
   db.exec(`BEGIN;
@@ -25,11 +27,15 @@ function seed() {
     scope,name,content,size,digest,author_id,index_user_id,status,chunk_count)
     VALUES('pilot','kb',?,1,1,'shared',?,?,?,?,'reader','reader','ready',?)`);
   const chunk = db.prepare('INSERT INTO document_chunks(version_id,ordinal,offset,body) VALUES(?,?,?,?)');
+  const agent = db.prepare("INSERT INTO agent_versions(tenant_id,resource_id,version,config) VALUES('pilot',?,1,?)");
+  const config = JSON.stringify({ engine: 'local', sources: [{ id: 'kb', version: 1, mode: 'search' }] });
   for (let n = 0; n < count; n++) {
     const id = n ? 'file-' + n : 'kb';
-    const name = n ? '日报 ' + n : '服务指南';
-    addResource.run(id, name, n ? 'file' : 'kb');
+    const kind = n < libraries ? 'kb' : n < libraries + agents ? 'agent' : 'file';
+    const name = n ? kind + ' ' + n : '服务指南';
+    addResource.run(id, name, kind);
     version.run(id, digest(''), name);
+    if (kind === 'agent') agent.run(id, config);
   }
   for (let i = 0; i < documents; i++) {
     const title = i === 0 ? '保修政策.md' : '售后记录-' + i + '.md';
@@ -64,6 +70,10 @@ try {
   measure('单项权限', () => assert.equal(requireResource(actor, path, 'kb').id, 'kb'));
   measure('资源首页', () => assert.equal(page().items.length, 20));
   measure('资源次页', () => assert.equal(page({ after, version: +version }).items.length, 20));
+  console.log('含', agents, '个 Agent 和', libraries, '个知识库，所有 Agent 使用同一份最新资料');
+  const board = query => workbench({ user: actor, params: { spaceId: path.space_id }, query });
+  measure('工作台提醒', () => assert.equal(board({ summary: '1' }).attention, false));
+  measure('工作台首页', () => assert.equal(board({}).updates.items.length, 0));
   const run = (q, mode = 'hybrid') => search({ user: actor, params: { id: 'kb' }, method: 'GET', query: { ...path, q, mode } });
   measure('精确匹配', () => assert.equal(run('保修期', 'exact').results[0].id, 'doc-0'));
   measure('组合检索', () => assert.equal(run('家用产品保修期多久').results[0].id, 'doc-0'));

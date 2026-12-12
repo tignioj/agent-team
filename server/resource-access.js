@@ -120,6 +120,26 @@ export function visibleResources(user, path, resourceId = null, query = '', kind
   return page ? { items, next: null } : items;
 }
 
+// Per transaction and path only. Most inboxes need no Agent details, and
+// many Agents share the same few libraries. Start with point reads, then
+// switch to one directory scan for large sets to avoid per-row queries.
+export function resourceLookup(user, path, kind) {
+  const rows = new Map();
+  let complete = false;
+  function get(id) {
+    if (!id) return undefined;
+    if (!complete && !rows.has(id)) {
+      if (rows.size < 4) rows.set(id, visibleResources(user, path, id, '', kind)?.[0]);
+      else {
+        for (const item of visibleResources(user, path, null, '', kind) ?? []) rows.set(item.id, item);
+        complete = true;
+      }
+    }
+    return rows.get(id);
+  }
+  return { get, has: id => !!get(id) };
+}
+
 // A local copy of a shared report must retain its original hub. A downstream
 // publication may never join authorizations from two different hubs.
 function inspectInputs(user, path, resourceId, cache, includeReferences) {

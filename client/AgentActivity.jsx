@@ -122,6 +122,7 @@ export default function AgentActivity({ path, policy, usage, owner, notify }) {
             <div>
               <div className="row"><strong>{run.name ?? 'Agent'} · v{run.agent_version}</strong>
                 <span className="badge">{directions[run.side]}</span>
+                {run.binding_trial && <span className="badge">版本试问</span>}
                 {owner && run.own && <span className="badge green">我发起的</span>}
               </div>
               <p className="small-text muted">#{run.id.slice(0, 8)} · {formatTime(run.created_at)} · {run.use_sandbox

@@ -1,7 +1,7 @@
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Building2, Check, ChevronDown, CircleAlert, FolderClosed, Library, LogOut, Menu,
+  Building2, Check, ChevronDown, CircleAlert, FolderClosed, LayoutDashboard, Library, LogOut, Menu,
   MessagesSquare, Network, Plug, Puzzle, Plus, RefreshCw, ScrollText, Users, UsersRound, X,
 } from 'lucide-react';
 import './style.css';
@@ -10,7 +10,9 @@ import { SignIn, UsersPage } from './Accounts.jsx';
 import { HubsPage, MembersPage } from './Governance.jsx';
 import Resources from './Resources.jsx';
 import Connectors from './Connectors.jsx';
+import { useWorkspaceData } from './workspace-data.js';
 
+const Workbench = lazy(() => import('./Workbench.jsx'));
 const Skills = lazy(() => import('./Skills.jsx'));
 const Chats = lazy(() => import('./Chats.jsx'));
 const AuditPage = lazy(() => import('./Audit.jsx'));
@@ -28,6 +30,7 @@ class Section extends React.Component {
 }
 
 const navigation = [
+  ['workbench', '工作台', LayoutDashboard],
   ['resources', '资源库', Library], ['chats', '群聊', MessagesSquare], ['sources', '数据源与 MCP', Plug],
   ['skills', '技能与配额', Puzzle], ['members', '空间成员', Users],
   ['hubs', '共享空间', Network], ['users', '企业成员', UsersRound], ['audit', '审计日志', ScrollText],
@@ -49,9 +52,11 @@ function Workspace({ data, refresh, notify }) {
   const visible = navigation.filter(([key]) => {
     if (key === 'sources') return manager;
     if (key === 'audit') return user.is_admin || manager;
-    return !['skills', 'chats'].includes(key) || space;
+    return !['skills', 'chats', 'workbench'].includes(key) || space;
   });
   const current = visible.some(([key]) => key === section) ? section : 'resources';
+  const notices = useWorkspaceData(space && space.role !== 'viewer' && current !== 'workbench'
+    ? '/spaces/' + space.id + '/workbench?summary=1' : null, 60000, data);
   const activeSharedId = data.participation.some(p =>
     p.status === 'active' && p.space_id === space?.id && p.hub_id === sharedId) ? sharedId : '';
   const approvals = space?.role === 'owner' && data.participation.filter(row =>
@@ -78,10 +83,10 @@ function Workspace({ data, refresh, notify }) {
     };
   }, []);
 
-  function navigate(page, hubId = '', resourceId = null) {
+  function navigate(page, hubId = '', target = null) {
     setSection(page);
     setSharedId(hubId);
-    setDestination(resourceId);
+    setDestination(target);
     setMobileNav(false);
     setSwitcher(false);
   }
@@ -137,10 +142,13 @@ function Workspace({ data, refresh, notify }) {
       <nav>
         {visible.map(([key, label, Icon]) =>
           <React.Fragment key={key}>
-            {key === 'resources' && <div className="nav-title">工作空间</div>}
+            {(key === 'workbench' || (!space && key === 'resources')) && <div className="nav-title">工作空间</div>}
             {key === 'users' && <div className="nav-title">企业管理</div>}
-            <button className={current === key ? 'nav-item active' : 'nav-item'} onClick={() => navigate(key)}>
+            <button className={current === key ? 'nav-item active' : 'nav-item'} onClick={() => navigate(key)}
+              aria-current={current === key ? 'page' : undefined}
+              aria-description={key === 'workbench' && notices.data?.attention ? '有待处理事项' : undefined}>
               <Icon size={18} />{label}
+              {key === 'workbench' && notices.data?.attention && <span className="work-dot" aria-hidden="true" title="有待处理事项" />}
               {key === 'hubs' && approvals > 0 && <span className="badge green">{approvals}</span>}
               {key === 'users' && handoffs > 0 && <span className="badge green">{handoffs}</span>}
             </button>
@@ -166,16 +174,17 @@ function Workspace({ data, refresh, notify }) {
       </header>
       <div className="content" key={space?.id}>
         <Section key={current}>
+        {current === 'workbench' && <Workbench key={space.role} {...common} navigate={navigate} />}
         {current === 'resources' && (space ?
-          <Resources key={activeSharedId} {...common} initialId={!activeSharedId && destination} sharedId={activeSharedId}
+          <Resources key={activeSharedId} {...common} initial={activeSharedId === sharedId ? destination : null} sharedId={activeSharedId}
             setSharedId={hubId => { setSharedId(hubId); setDestination(null); }} openHubs={() => navigate('hubs')} /> :
           <div className="panel onboarding"><Empty icon={FolderClosed} title="创建你的第一个空间"
             description="空间用于管理团队成员、资源和共享权限。你也可以请空间管理员将你添加到已有空间。">
             <button className="btn primary" onClick={openSpaceForm}><Plus />新建空间</button>
           </Empty></div>)}
-        {current === 'chats' && <Chats {...common} openArtifact={id => navigate('resources', '', id)} />}
+        {current === 'chats' && <Chats {...common} openArtifact={id => navigate('resources', '', { id })} />}
         {current === 'sources' && <Connectors space={space} context={{ space_id: space.id }} notify={notify} />}
-        {current === 'skills' && <Skills key={space.role} {...common} />}
+        {current === 'skills' && <Skills key={space.role} {...common} initialTab={destination?.tab} />}
         {current === 'members' && <MembersPage {...common} />}
         {current === 'hubs' && <HubsPage {...common} />}
         {current === 'users' && <UsersPage {...common} />}

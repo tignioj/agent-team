@@ -152,7 +152,7 @@ function TaskDetail({ task, path, spaceId, act, openArtifact }) {
   </>;
 }
 
-export default function ChatTasks({ room, path, spaceId, messageId, me, close, refresh, openArtifact, taskId, back }) {
+export default function ChatTasks({ room, path, spaceId, messageId, me, close, refresh, openArtifact, taskId, back, backLabel }) {
   const [selected, setSelected] = useState(taskId ?? '');
   const [withdraw, setWithdraw] = useState(null);
   const [action, setAction] = useState(messageId ? 'create' : '');
@@ -166,7 +166,7 @@ export default function ChatTasks({ room, path, spaceId, messageId, me, close, r
   return <Modal title={title} wide onClose={close}>
     <div className="task-board stack">
       {selected && <div className="row between"><button className="text-btn" onClick={list}>
-        <ChevronLeft size={16} />{back ? '返回我的待办' : '全部任务'}</button>
+        <ChevronLeft size={16} />{back ? backLabel : '全部任务'}</button>
         {task && !task.restricted && <span className="badge">{statuses[task.status]}</span>}</div>}
       {unavailable ? <>
         <p>这条消息或其来源已不可见。</p>

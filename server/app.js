@@ -1,6 +1,7 @@
 import express from 'express';
 import { db, fail, identify, initialize, route } from './core.js';
 import registerOperations from './operations.js';
+import registerWorkbench from './workbench.js';
 import registerAccounts from './accounts.js';
 import registerSpaces from './spaces.js';
 import registerResources from './resources.js';
@@ -98,6 +99,7 @@ export function createApp() {
   registerOperations(app);
   registerAccounts(app);
   registerSpaces(app);
+  registerWorkbench(app);
   registerResources(app);
   registerKnowledge(app);
   registerAgents(app);
