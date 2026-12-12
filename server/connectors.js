@@ -50,8 +50,9 @@ function management(user, path, libraries) {
     WHERE c.tenant_id = ? AND c.resource_id IN (SELECT value FROM json_each(?)) AND disconnected = 0`)
     .all(user.tenant_id, ids).map(row => {
       const { source_ref, ...item } = row;
-      const state = sourceStatus(row, byId.get(item.source_key), now);
-      return { ...item, required: !!item.required, available: state !== 'credentials', state };
+      const source = byId.get(item.source_key);
+      const state = sourceStatus(row, source, now);
+      return { ...item, source_version: source?.version ?? null, required: !!item.required, available: state !== 'credentials', state };
     });
   const grants = db.prepare(`SELECT DISTINCT g.resource_id, g.shared_id, h.name AS shared_name
     FROM grants g JOIN hubs h ON h.id = g.shared_id JOIN participation p ON p.hub_id = g.shared_id
@@ -78,9 +79,18 @@ function overview(req) {
   return { event, data: { ...data, grants: libraries[0].grants } };
 }
 
+// Credentials can change without revising a KB, its policy or its schedule.
+// Older clients omit this field. A null revision identifies an orphaned binding.
+function checkSourceVersion(req, version) {
+  if (req.body.source_version !== undefined && req.body.source_version !== version) {
+    fail(409, '数据源凭据已变化，请重新核对后操作');
+  }
+}
+
 function createConnection(req) {
   const { resource, event } = access(req);
   const source = resolveSource(req.user.tenant_id, resource.space_id, req.body.source_key);
+  checkSourceVersion(req, Number(source.ref));
   const share = req.body.share === true;
   const { required = true } = req.body;
   if (typeof required !== 'boolean') fail(400, '请选择是否为必需来源');
@@ -97,10 +107,12 @@ function createConnection(req) {
 
 function connectionFor(req) {
   const { resource, event } = access(req);
-  const connection = db.prepare(`SELECT * FROM data_connections
-    WHERE id = ? AND tenant_id = ? AND resource_id = ? AND disconnected = 0`)
-    .get(req.params.connectionId, req.user.tenant_id, resource.id);
+  const connection = db.prepare(`SELECT c.*, s.version AS source_version FROM data_connections c
+    LEFT JOIN space_sources s ON s.id = c.source_key AND s.tenant_id = c.tenant_id AND s.space_id = ?
+    WHERE c.id = ? AND c.tenant_id = ? AND c.resource_id = ? AND c.disconnected = 0`)
+    .get(resource.space_id, req.params.connectionId, req.user.tenant_id, resource.id);
   if (!connection) fail(404, '数据源未接入或已断开');
+  checkSourceVersion(req, connection.source_version);
   return { resource, connection, event: { ...event, target_id: connection.id } };
 }
 

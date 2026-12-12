@@ -199,9 +199,12 @@ test('同步受控来源和发布只读 MCP 服务', async t => {
     createApp();
     await call(there, 'GET', read);
     await call(here, 'PUT', catalog + '/' + feed.id, { version: 1, token: 'rotated-key' });
+    const before = hits.length;
+    await call(here, 'POST', connect + '/sync', { ...local, version: 2, source_version: 1 }, 409);
+    assert.equal(hits.length, before, '旧页面不能用新凭据发起上游请求');
     await call(there, 'GET', read, null, 404);
     await call(there, 'GET', download, null, 403);
-    await call(here, 'POST', connect + '/sync', { ...local, version: 2 });
+    await call(here, 'POST', connect + '/sync', { ...local, version: 2, source_version: 2 });
     assert.equal(hits.at(-1)[1], 'Bearer rotated-key');
     await call(there, 'GET', read);
     await call(there, 'GET', download);

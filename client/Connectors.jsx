@@ -20,7 +20,9 @@ function BindDialog({ sources, libraries, space, close, save }) {
   const source = sources.find(s => s.id === key);
   return <Modal title={space ? '绑定知识库' : '绑定数据源'} onClose={close}>
     <Form submitLabel="绑定" onCancel={close} onSave={values =>
-      save(libraries.find(kb => kb.id === library), { source_key: key, share: !!values.share, required: !!values.required })}>
+      save(libraries.find(kb => kb.id === library), {
+        source_key: key, source_version: source.version, share: !!values.share, required: !!values.required,
+      })}>
       {space ? <>
         <p>{source.kind.toUpperCase()} · {source.name}</p>
         <LibraryPicker libraries={libraries} value={library} select={setLibrary} />
@@ -34,7 +36,7 @@ function BindDialog({ sources, libraries, space, close, save }) {
       </label>}
       <label className="row"><input type="checkbox" name="required" defaultChecked />设为必需来源</label>
       <small className="muted">对已包含这些文档的版本，必需来源失效时只能预览。可选来源失效时仍能生成产物，并标注资料不完整。</small>
-      <p className="muted">绑定后可以立即同步或设置定时同步。文档默认仅本空间可见，内容和移除操作由来源系统管理。</p>
+      <p className="muted">同步使用空间统一身份，不会逐人核对上游权限。请确认资料可供所选范围共同使用。绑定后可手动或定时同步。</p>
     </Form>
   </Modal>;
 }
@@ -172,9 +174,14 @@ function stillCurrent(modal, data, resource) {
     if (modal.type === 'token' || modal.revoke) return server.token_version === modal.server.token_version;
   }
   if (!data.connections) return false;
+  if (modal.type === 'bind' && data !== modal.beforeCreation) {
+    return modal.sources.every(source => data.sources.some(s => s.id === source.id &&
+      s.version === source.version && !s.needs_token) && !data.connections.some(c =>
+      c.source_key === source.id && modal.libraries.some(kb => kb.id === c.resource_id)));
+  }
   if (modal.connection) {
     const row = data.connections.find(item => item.id === modal.connection.id);
-    return row && row.available === modal.connection.available &&
+    return row && row.available === modal.connection.available && row.source_version === modal.connection.source_version &&
       row.schedule_id === modal.connection.schedule_id && row.policy_version === modal.connection.policy_version;
   }
   return true;
@@ -194,7 +201,7 @@ export default function Connectors({ space, resource, context, reload, notify })
   useEffect(() => {
     if (!stale) return;
     setModal(null);
-    if (!error) notify('同步计划、服务、令牌或访问权限已变化，请重新核对', 'error');
+    if (!error) notify('数据源、同步计划、服务、令牌或访问权限已变化，请重新核对', 'error');
   }, [stale, notify, error]);
 
   if (!data) return <p className={'list-item ' + (error ? 'error' : 'muted')}>{error || '正在读取服务…'}
@@ -210,6 +217,9 @@ export default function Connectors({ space, resource, context, reload, notify })
   })).filter(kb => kb.audiences.length);
   const mutate = (kb, path, values, method = 'POST') => api('/resources/' + kb.id + path, {
     method, body: { ...context, version: kb.version, ...values },
+  }).catch(error => {
+    if (error.status === 409 || error.status === 403 || error.status === 404) refresh({ force: true });
+    throw error;
   });
 
   function done(message) {
@@ -221,7 +231,7 @@ export default function Connectors({ space, resource, context, reload, notify })
   async function sync(kb, connection) {
     setBusy(connection.id);
     try {
-      const result = await mutate(kb, '/connectors/' + connection.id + '/sync');
+      const result = await mutate(kb, '/connectors/' + connection.id + '/sync', { source_version: connection.source_version });
       notify('同步成功，' + result.changed + ' 份文档有变动');
     } catch (err) {
       notify(err.message, 'error');
@@ -300,11 +310,11 @@ export default function Connectors({ space, resource, context, reload, notify })
       })}
     </section>
     {modal?.type === 'add' && <AddSourceDialog kind={modal.kind} close={close} save={async fields => {
-      const { id } = await api(catalogUrl, { method: 'POST', body: fields });
+      const { id, version } = await api(catalogUrl, { method: 'POST', body: fields });
       if (space) return done('已登记数据源，绑定知识库后可同步');
       const { name, kind, allow_share } = fields;
       refresh();
-      setModal({ type: 'bind', libraries, sources: [{ id, name, kind, allow_share }] });
+      setModal({ type: 'bind', libraries, beforeCreation: data, sources: [{ id, version, name, kind, allow_share }] });
     }} />}
     {modal?.type === 'bind' && <BindDialog {...modal} {...{ space, close }} save={async (kb, fields) => {
       await mutate(kb, '/connectors', fields);
@@ -314,13 +324,14 @@ export default function Connectors({ space, resource, context, reload, notify })
       message={'「' + modal.kb.name + '」中包含此来源资料的版本都会受影响。' + (modal.connection.required
         ? '来源失效时，Agent 仍可基于剩余资料生成产物，并附上提示。' : '来源失效时，将暂停生成正式产物和验收相关任务。')}
       confirmLabel={modal.connection.required ? '设为可选' : '设为必需'} onClose={close} onConfirm={async () => {
-        const { id, required, policy_version } = modal.connection;
-        await mutate(modal.kb, '/connectors/' + id + '/requirement', { required: !required, policy_version }, 'PUT');
+        const { id, required, policy_version, source_version } = modal.connection;
+        await mutate(modal.kb, '/connectors/' + id + '/requirement', { required: !required, policy_version, source_version }, 'PUT');
         done(required ? '已设为可选来源' : '已设为必需来源');
       }} />}
     {modal?.type === 'schedule' && <ScheduleDialog connection={modal.connection} ttl={modal.ttl} close={close} save={async (minutes, confirm_gap) => {
-      const { id, schedule_id } = modal.connection;
-      await mutate(modal.kb, '/connectors/' + id + '/schedule', { minutes, schedule_id, confirm_gap }, minutes === null ? 'DELETE' : 'PUT');
+      const { id, schedule_id, source_version } = modal.connection;
+      await mutate(modal.kb, '/connectors/' + id + '/schedule',
+        { minutes, schedule_id, confirm_gap, source_version }, minutes === null ? 'DELETE' : 'PUT');
       done(minutes === null ? '已停止定时同步' : '已保存同步计划');
     }} />}
     {modal?.type === 'server' && <ServerDialog libraries={modal.libraries} {...{ space, close }} save={async (kb, fields) => {
@@ -347,7 +358,9 @@ export default function Connectors({ space, resource, context, reload, notify })
     {modal?.type === 'confirm' && <Confirm title={modal.title} message={modal.message} onClose={close}
       confirmLabel={modal.title} onConfirm={async () => {
         try {
-          await mutate(modal.kb, modal.path, modal.revoke ? { token_version: modal.server.token_version } : {}, 'DELETE');
+          const fields = modal.revoke ? { token_version: modal.server.token_version }
+            : { source_version: modal.connection?.source_version };
+          await mutate(modal.kb, modal.path, fields, 'DELETE');
         } catch (error) {
           if (modal.revoke) refresh();
           throw error;

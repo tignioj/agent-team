@@ -1,6 +1,38 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setup } from './helpers.js';
+import { workspace } from './workspace.js';
+
+test('凭据轮换不改变知识库版本，旧页面不能新建计划、绑定、调整必需性或断开来源', async t => {
+  const { owner, request, local, root, kb, create, here } = await workspace(t, 'source-version');
+  const api = (...args) => request(owner, ...args);
+  const catalog = root + '/sources';
+  const source = await api('POST', catalog, { name: '资料源', kind: 'api', url: 'https://docs.example.org/feed' });
+  const path = '/resources/' + kb.id + '/connectors';
+  const original = { ...local, version: 2, source_version: 1, source_key: source.id };
+  const connection = await api('POST', path, original);
+  const url = path + '/' + connection.id;
+  await api('PUT', catalog + '/' + source.id, { version: 1, token: 'upstream-v2' });
+  const stale = await api('PUT', url + '/schedule', { ...original, minutes: 30 }, 409);
+  assert.match(stale.error, /数据源/);
+  await api('PUT', url + '/requirement', { ...original, policy_version: 1, required: false }, 409);
+  await api('DELETE', url, original, 409);
+  const second = await create('kb', '新库');
+  const target = '/resources/' + second.id + '/connectors';
+  for (const source_version of [1, '2', null]) {
+    await api('POST', target, { ...original, version: 1, source_version }, 409);
+  }
+  for (const listing of [await api('GET', catalog), await api('GET', path + here)]) {
+    assert.equal(listing.connections.length, 1);
+    const [item] = listing.connections;
+    assert.equal(item.required, true);
+    assert.equal(item.schedule_id, null);
+    assert.equal(item.source_version, 2);
+    assert.doesNotMatch(JSON.stringify(listing), /upstream-v2|source_ref/);
+  }
+  await api('PUT', url + '/schedule', { ...original, source_version: 2, minutes: 30 });
+  await api('POST', target, { ...original, source_version: 2, version: 1 });
+});
 
 test('空间目录独立于知识库和部署，隔离企业、空间、来源地址与管理权限', async t => {
   const { account, call, db } = await setup(t);

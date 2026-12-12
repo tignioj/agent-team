@@ -28,6 +28,7 @@ export function AddSourceDialog({ kind, close, save }) {
       </label>
       <small className="muted">仅支持公网 HTTPS 地址，不跟随重定向。请使用只读凭据，勿在地址中填写令牌。</small>
       <Credential />
+      <small className="muted">同一来源的所有绑定使用同一身份。若上游按成员限制访问，请先划分可共同使用的资料。</small>
       <label className="field">有效期（分钟）
         <input name="ttl_minutes" type="number" required min="1" max="10080" defaultValue="1440" />
       </label>

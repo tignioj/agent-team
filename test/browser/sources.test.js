@@ -107,6 +107,45 @@ test('空间管理员通过界面接入 API 与远程 MCP、绑定知识库、�
   await api(page, 'GET', root + '/sources', undefined, 403);
 });
 
+test('接入后直接绑定，另一位管理员更新凭据时拦下在途提交并收起旧计划', { timeout: 30000 }, async t => {
+  const { owner, admin, a, root, api } = await fixture(t);
+  await api(owner, 'PATCH', root + '/members/' + a.id, { role: 'admin', version: 2 });
+  const dialog = admin.getByRole('dialog');
+  await admin.goto('/');
+  await button(admin, '查看 产品手册').click();
+  await button(admin.locator('.kb-tabs'), '数据源与 MCP').click();
+  await button(admin, '接入 API').click();
+  await dialog.getByLabel('数据源名称').fill('同步测试');
+  await dialog.getByLabel('服务地址').fill('https://docs.example.org/catalog');
+  await button(dialog, '接入').click();
+  await dialog.getByText(/不会逐人核对上游权限/).waitFor();
+  const catalog = () => api(owner, 'GET', root + '/sources');
+  const source = (await catalog()).sources[0];
+  const rotate = version => api(owner, 'PUT', root + '/sources/' + source.id, { version, token: 'token-' + version });
+  await admin.route('**/connectors', async route => {
+    await rotate(1);
+    await route.continue();
+  }, { times: 1 });
+  const pending = admin.waitForResponse(r => r.url().endsWith('/connectors') && r.request().method() === 'POST');
+  await button(dialog, '绑定').click();
+  const response = await pending;
+  assert.equal(response.request().postDataJSON().source_version, 1);
+  assert.equal(response.status(), 409);
+  await dialog.waitFor({ state: 'hidden' });
+  assert.deepEqual((await catalog()).connections, []);
+  await button(admin, '绑定数据源').click();
+  await button(dialog, '绑定').click();
+  await button(admin, '定时同步').click();
+  await dialog.getByLabel(/同步间隔/).fill('55');
+  await rotate(2);
+  await focus(admin);
+  await dialog.waitFor({ state: 'hidden' });
+  const [row] = (await catalog()).connections;
+  assert.equal(row.schedule_id, null);
+  assert.equal(row.source_version, 3);
+  assert.doesNotMatch(await admin.locator('body').innerText(), /token-[12]/);
+});
+
 test('知识库版本未变时独立复查同步计划，新计划替换旧弹窗，撤权后不保留管理内容', { timeout: 35000 }, async t => {
   const { owner, admin, root, a, api, post, kb, local } = await fixture(t);
   await api(owner, 'PATCH', root + '/members/' + a.id, { role: 'admin', version: 2 });

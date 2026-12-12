@@ -66,7 +66,7 @@ function createSource(req, path) {
     ON CONFLICT(tenant_id, space_id, name) DO NOTHING`).run({ ...source, token: sealToken(source, token) });
   if (!result.changes) fail(409, '本空间已有同名数据源');
   audit(req, 'source.register', { ...path, target_id: source.id, detail: kind.toUpperCase() });
-  return { id: source.id };
+  return { id: source.id, version: 1 };
 }
 
 function changeSource(req, path) {
