@@ -1,8 +1,9 @@
-import React, { useEffect, useLayoutEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BookOpen, Bot, Box, ChevronRight, History, Play, Plus, ShieldCheck } from 'lucide-react';
 import { api, Confirm, formatTime } from './ui.jsx';
 import { usePreview } from './usePreview.js';
 import FirstAnswer from './FirstAnswer.jsx';
+import RetrievalDetails from './RetrievalDetails.jsx';
 import { Citations, CitedReport } from './Citations.jsx';
 import { SkillBindings } from './SkillBindings.jsx';
 import { AgentTools, ToolBindings } from './Tools.jsx';
@@ -134,9 +135,17 @@ export default function AgentConsole({ resource, context, space, history, openAr
   const query = String(new URLSearchParams(context));
   const ready = !!agent && !agent.blocked && resource.can_run && !history;
   const [question, setQuestion] = useState({ q: '', task: '' });
+  const form = useRef(null);
+  function reuse({ keywords, question: task }) {
+    if (busy || sandbox) return;
+    setOutput('preview');
+    setQuestion({ q: keywords, task });
+    const confirmation = form.current?.elements.namedItem('confirm');
+    if (confirmation) confirmation.checked = false;
+    form.current?.elements.namedItem('q')?.focus();
+  }
   const clear = () => { setResult(null); setError(''); setOutput('preview'); setQuestion({ q: '', task: '' }); };
-  const conversation = useConversation({ resource, context, space, ready: ready && !sandbox, busy, reset: clear,
-    reuse: turn => setQuestion({ q: turn.keywords, task: turn.question }) });
+  const conversation = useConversation({ resource, context, space, ready: ready && !sandbox, busy, reset: clear, reuse });
   const sharedOutput = !sandbox && !conversation.privateRun;
   const files = useSandboxFiles({ context, resource, sandbox: ready && sandbox, busy });
   useEffect(() => { if (conversation.privateRun) setOutput('preview'); }, [conversation.privateRun]);
@@ -214,7 +223,7 @@ export default function AgentConsole({ resource, context, space, history, openAr
       {!sandbox && indexWarning(agent.index) && <p role="status" className="muted">{indexWarning(agent.index)}</p>}
       {!sandbox && coverageNotice(agent.index) && <p role="status" className="muted">{coverageNotice(agent.index)}</p>}
       {!sandbox && conversation.panel}
-      <form key={sandbox ? 'sandbox' : 'knowledge'} className="agent-run stack" onSubmit={execute}>
+      <form ref={form} key={sandbox ? 'sandbox' : 'knowledge'} className="agent-run stack" onSubmit={execute}>
         {sandbox ? <>
           {files.panel}
           {!files.single && <><div className="row between sandbox-heading">
@@ -264,7 +273,7 @@ export default function AgentConsole({ resource, context, space, history, openAr
           {result.artifact && <button className="text-btn" onClick={() => openArtifact(result.artifact.id)}>
             查看「{result.artifact.name}」<ChevronRight size={16} /></button>}
         </div>
-        {result.terms && <p className="muted small-text">本次检索词 · {result.terms.join('、')}</p>}
+        <RetrievalDetails result={result} reuse={keywords => reuse({ keywords, question: question.task })} />
         {!!result.preview_ms && !result.file && <small className="muted">本次预览最多保留 {result.preview_ms / 60000} 分钟。</small>}
         {result.warnings?.map(warning => <p className="muted" key={warning} role="status">{warning}</p>)}
         {result.file || result.exit_code != null ? <>

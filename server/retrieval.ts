@@ -109,6 +109,17 @@ export function selectEvidence<T extends Candidate>(groups: T[][][], limit: numb
   return selected;
 }
 
+// Reference numbers are one-based and follow the final selection order.
+// An excerpt picked for one term may also expose the hit for another.
+export function describeSelection<T extends Candidate>(groups: T[][][], selected: T[]) {
+  return groups.map(lists => {
+    const hits = lists.flat();
+    const references = selected.flatMap((item, i) =>
+      hits.some(candidate => covers(item, candidate)) ? [i + 1] : []);
+    return { matched: !!hits.length, references };
+  });
+}
+
 function passage(row: Chunk, at: number, length: number) {
   const { id, revision, name, body, chunk, offset } = row;
   const snippet = excerpt(body, at, length);

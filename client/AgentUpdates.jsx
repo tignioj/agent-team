@@ -5,6 +5,7 @@ import WorkPage from './WorkPage.jsx';
 import { useWorkspaceData, useWorkspacePage } from './workspace-data.js';
 import { usePreview } from './usePreview.js';
 import { CitedReport } from './Citations.jsx';
+import RetrievalDetails from './RetrievalDetails.jsx';
 import { coverageNotice, indexWarning } from '../shared/evidence.ts';
 
 const labels = { changed: '已修订', current: '已发布', added: '新增', removed: '已移除' };
@@ -97,6 +98,7 @@ function Compare({ item, space, saved, openAgent, close }) {
       </form> : <p className="muted">当前没有试问权限。</p>)}
     {result && <section className="stack trial-result" aria-live="polite">
       <strong>试问结果</strong>
+      <RetrievalDetails result={result} />
       {result.warnings?.map(message => <p key={message} className="muted">{message}</p>)}
       <CitedReport content={result.answer} references={result.references} spaceId={space.id} />
     </section>}

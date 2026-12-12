@@ -27,6 +27,15 @@
 .agent-output .btn { margin-left: auto; height: 41px; }
 .agent-result { padding-top: 8px; }
 .agent-result .agent-text { max-height: 52dvh; overflow: auto; }
+.query-details { min-width: 0; background: #f7faf8; border-radius: 8px; padding: 9px 12px; font-size: 13px; }
+.query-details summary { cursor: pointer; color: var(--accent); font-weight: 550; }
+.query-details ol { padding: 0; margin: 6px 0; }
+.query-details li { display: flex; flex-wrap: wrap; gap: 5px 12px; align-items: center; padding: 6px 0; }
+.query-details li + li { border-top: 1px solid var(--line); }
+.query-details li span { min-width: 0; overflow-wrap: anywhere; }
+.query-details li button { margin-left: auto; font-size: inherit; }
+.query-details small { font-size: 12px; }
+.query-gap { color: #905211; }
 .agent-citations, .run-history { border-top: 1px solid var(--line); padding-top: 12px; font-size: 13px; }
 .agent-citations .row, .run-history .row { margin-top: 9px; color: var(--muted); }
 @media (max-width: 600px) {

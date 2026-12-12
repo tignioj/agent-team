@@ -122,13 +122,13 @@ function readThread(user, scope, key, revision) {
   // A later answer may paraphrase an earlier one. Protect the whole dependent
   // suffix even if the latest search happened to match a different document.
   const turns = rows.map(({ evidence, ...turn }) => {
-    const { inputs, memory_refs, extras, warnings, terms } = JSON.parse(evidence);
+    const { inputs, memory_refs, extras, warnings, terms, retrieval } = JSON.parse(evidence);
     const references = !blocked && readableInputs(user, scope.path, inputs, cache);
     if (!references || memory_refs.some(ref => !memories.some(m => m.id === ref.id && m.version === ref.version))) {
       blocked = true;
       return { ordinal: turn.ordinal, restricted: true };
     }
-    return { ...turn, references: [...references, ...extras], warnings, terms };
+    return { ...turn, references: [...references, ...extras], warnings, terms, retrieval };
   });
   return { ...thread, turns, blocked };
 }
@@ -200,7 +200,7 @@ export function saveTurn(run, result) {
     inputs: captureInputs(result.references.filter(ref => !ref.extra), run.config),
     memory_refs: run.personal.memory_refs,
     extras: result.references.filter(ref => ref.extra),
-    warnings: result.warnings, terms: run.terms ?? [run.q],
+    warnings: result.warnings, terms: run.terms ?? [run.q], retrieval: result.retrieval,
   };
   db.prepare(`INSERT INTO conversation_turns(conversation_id,ordinal,run_id,question,keywords,answer,evidence)
     VALUES (?,?,?,?,?,?,?)`).run(thread.id, thread.version, run.key, run.task, run.q ?? '', result.answer, JSON.stringify(evidence));

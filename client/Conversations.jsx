@@ -3,6 +3,7 @@ import { BookMarked, Paperclip, Plus, Trash2 } from 'lucide-react';
 import { api, Confirm, Form, formatTime, Modal } from './ui.jsx';
 import { extractText, supportedFiles } from './files.js';
 import { CitedReport } from './Citations.jsx';
+import RetrievalDetails from './RetrievalDetails.jsx';
 
 function Memories({ path, owner, selected, select, close, changed }) {
   const [rows, setRows] = useState(null);
@@ -74,9 +75,10 @@ function Turns({ thread, spaceId, reuse }) {
       <p className="muted" key={i}>第 {turn.ordinal} 轮因资料或记忆权限变化已隐藏。</p>
       : <details className="turn" key={turn.ordinal} open={i === thread.turns.length - 1}>
         <summary>第 {turn.ordinal} 轮 · {turn.question || turn.keywords}</summary>
-        <div className="row between"><small className="muted">{formatTime(turn.created_at)} · {turn.terms.join('、')}</small>
+        <div className="row between"><small className="muted">{formatTime(turn.created_at)}</small>
           <button type="button" className="text-btn" onClick={() => reuse(turn)}>复用提问</button></div>
         {turn.warnings.map(w => <p className="muted" key={w}>{w}</p>)}
+        <RetrievalDetails result={turn} reuse={keywords => reuse({ ...turn, keywords })} />
         <CitedReport content={turn.answer} references={turn.references} spaceId={spaceId} />
       </details>)}
   </div>;

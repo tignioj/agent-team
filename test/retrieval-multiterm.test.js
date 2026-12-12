@@ -31,7 +31,7 @@ test('五库五条引用，调换规划词序都能保留常规条款与例外�
     const config = { sources, engine: 'model', search_mode: mode };
     const agent = await create('agent', mode + '多库问答', config);
     for (terms of [['保修期', '例外'], ['例外', '保修期'], ['不存在的规则', '保修期', '例外']]) {
-      const { references } = await ask(agent);
+      const { references, retrieval } = await ask(agent);
       assert.equal(references.length, 5);
       assert.equal(new Set(references.map(ref => ref.kb_id)).size, 5);
       assert.equal(references.filter(ref => ref.name === '例外.md').length, 1);
@@ -39,10 +39,19 @@ test('五库五条引用，调换规划词序都能保留常规条款与例外�
       const inputs = reports.at(-1);
       assert.deepEqual(inputs.map(doc => doc.name), references.map(ref => ref.name));
       assert.ok(inputs.some(doc => doc.excerpt.includes('样机只有三个月')));
+      assert.equal(retrieval.length, terms.length);
+      for (const [i, term] of terms.entries()) {
+        const expected = references.flatMap((ref, n) => ref.snippet.includes(term) ? [n + 1] : []);
+        assert.deepEqual(retrieval[i], { references: expected, used: expected.filter(n => n === 1),
+          status: !expected.length ? 'missing' : expected.includes(1) ? 'cited' : 'unused' });
+      }
     }
     const limited = await create('agent', mode + '限额问答', { ...config, max_results: 1 });
     terms = ['保修期', '例外'];
-    assert.deepEqual((await ask(limited)).references.map(ref => ref.name), ['例外.md']);
+    const reply = await ask(limited);
+    assert.deepEqual(reply.references.map(ref => ref.name), ['例外.md']);
+    assert.deepEqual(reply.retrieval.map(row => row.status), ['omitted', 'cited']);
+    assert.match(reply.answer, /1 个词有命中但未入选/);
   }
   const hidden = await create('agent', '撤权检查', { sources, engine: 'model' });
   await request(owner, 'PUT', '/resources/' + sources.at(-1).id + '/members/' + editor.id, { version: 0, access: 'none' });
@@ -65,6 +74,8 @@ test('同一片段的邻近命中去重，远距离条款各自保留片段、�
   const reply = await request(editor, 'POST', '/resources/' + agent.id + '/runs',
     { ...local, version: 1, task: '样机保修和延保', output: 'file', name: '样机政策', confirm_model: true });
   const inputs = JSON.parse(calls.at(-1).body.messages.at(-1).content).documents;
+  assert.deepEqual(reply.retrieval.map(row => row.used), [[1],[1],[2]]);
+  assert.deepEqual(JSON.parse(calls.at(-1).body.messages.at(-1).content).keyword_sources, [[1],[1],[2]]);
   assert.equal(inputs.length, 2);
   assert.match(inputs[0].excerpt, /样机/);
   assert.doesNotMatch(inputs[0].excerpt, /例外/);
@@ -86,4 +97,34 @@ test('没有独立命中的检索词让出名额，按库内名次和来源均�
   assert.deepEqual(selectEvidence(groups, 2), [a, b]);
   assert.deepEqual(selectEvidence(groups, 0), []);
   assert.deepEqual(selectEvidence([[[], []]], 1), []);
+});
+
+test('无命中与未引用分开说明，群外报告仅保留汇总，运行和审计不记录规划词', async t => {
+  const state = await workspace(t, 'scope-notice');
+  const { create, kb, request, owner, editor, local, here, docs, db } = state;
+  await request(owner, 'POST', docs, { ...local, name: '条款.md', content: '备用设备要在一个月内归还', version: 2 });
+  while (processNextIndex()) {}
+  await enableModel(t, state, body =>
+    body.max_tokens === 160 ? '["保修期","内部单号X550","备用设备"]' : '只确认保修期 [1]');
+  const agent = await create('agent', '覆盖范围', {
+    sources: [{ id: kb.id, version: 3 }], engine: 'model', outputs: ['file'],
+  });
+  const root = '/resources/' + agent.id;
+  const run = options => request(editor, 'POST', root + '/runs',
+    { ...local, version: 1, task: '核对保修和备用设备', confirm_model: true, ...options });
+  const reply = await run({ output: 'file', name: '保修结论' });
+  assert.deepEqual(reply.retrieval.map(row => row.status), ['cited', 'missing', 'unused']);
+  assert.deepEqual(reply.warnings, []);
+  const file = await request(owner, 'GET', '/resources/' + reply.artifact.id + here);
+  assert.match(file.content, /1 个词没有命中，1 个词入选片段未被引用/);
+  const history = await request(editor, 'GET', root + '/runs' + here);
+  const events = db.prepare('SELECT * FROM audit_events WHERE tenant_id=?').all(owner.tenant_id);
+  assert.doesNotMatch(JSON.stringify([file, history, events]), /内部单号X550|核对保修和备用设备/);
+  const thread = await request(editor, 'POST', root + '/conversations', { ...local, version: 1, title: '存档' });
+  const stored = await run({ conversation: { id: thread.id, version: 1 } });
+  const saved = await request(editor, 'GET', root + '/conversations/' + thread.id + here);
+  assert.deepEqual(saved.turns[0].retrieval, stored.retrieval);
+  assert.deepEqual(saved.turns[0].terms, stored.terms);
+  await request(owner, 'PUT', '/resources/' + kb.id + '/members/' + editor.id, { version: 0, access: 'none' });
+  await request(editor, 'GET', root + '/conversations/' + thread.id + here, undefined, 403);
 });
