@@ -17,7 +17,7 @@ async function main(args) {
     build: { write: false, lib: { entry: resolve(root, 'index.jsx'), formats: ['iife'], name: 'BusinessReview' } },
   });
   const files = [result].flat().flatMap(r => r.output);
-  if (files.length !== 1 || files[0].type !== 'chunk') throw new Error('无法打包单文件复核页');
+  if (files.length !== 1 || files[0].type !== 'chunk') throw new Error('无法打包单文件评测页');
   const script = files[0].code.replace(/<\/script/gi, '<\\/script').replaceAll('\r\n', '\n');
   const style = (await readFile(resolve(root, 'review.css'), 'utf8')).replaceAll('\r\n', '\n');
   const hash = value => "'sha256-" + createHash('sha256').update(value).digest('base64') + "'";
@@ -26,7 +26,7 @@ async function main(args) {
   const html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +
     '<meta http-equiv="Content-Security-Policy" content="' + policy + '">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-    '<title>回答复核 · 同域团队协作</title><style>' + style + '</style></head>' +
+    '<title>作答与复核 · 同域团队协作</title><style>' + style + '</style></head>' +
     '<body><div id="root"></div><script>' + script + '</script></body></html>\n';
   await mkdir(dirname(output), { recursive: true, mode: 0o700 });
   try { await writeFile(output, html, { flag: 'wx', mode: 0o600 }); }
@@ -37,10 +37,10 @@ async function main(args) {
       throw new Error('目标文件已存在，请指定新的 .html 文件名');
     }
   }
-  console.log('在浏览器打开本地复核页 · ' + output);
+  console.log('在浏览器打开本地作答与复核页 · ' + output);
 }
 
 main(process.argv.slice(2)).catch(error => {
-  console.error('复核页生成失败 · ' + error.message);
+  console.error('评测页生成失败 · ' + error.message);
   process.exitCode = 1;
 });

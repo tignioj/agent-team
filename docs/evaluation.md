@@ -84,20 +84,27 @@ npm run eval:business -- --split all --aliases test/fixtures/business-aliases.js
 要单独评估回答质量，可用同一次检索的片段生成[离线作答表](../test/evaluation/answers.js)。在受控目录使用获准的脱敏材料。建议为两个团队分别执行，`--team support` 只出受限的售后题，`--team product` 包含产品团队可见的本地资料。省略 `--team` 会包括两方，合并文件只适合有权访问全部材料的评测人。
 
 ```sh
-mkdir -p output/evaluation
+npm run eval:review
 npm run eval:business -- --team support --packet-out output/evaluation/support.json
-# 在副本 support-filled.json 中填入逐题回答和可选用量
+# 用本地页填写并导出作答表，保存为 output/evaluation/support-filled.json
 npm run eval:business -- --team support --answers-in output/evaluation/support-filled.json \
   --review-out output/evaluation/support-review.json
-# 复核后用同一份作答表核对
+# 用本地页复核，导出为 output/evaluation/support-checked.json
 npm run eval:business -- --team support --answers-in output/evaluation/support-filled.json \
-  --review-in output/evaluation/support-review.json
+  --review-in output/evaluation/support-checked.json
 ```
 
 1. 作答表包含统一说明、题号、团队、题目、编号片段和校验值。它省略本地摘录回答、题目可答性、评分依据、文件名和文档标识。给答题人逐题提供说明、问题和该题的 `documents`。每题独立，不沿用上一题的引文编号。
 2. 保留全部题目。只改每项的 `answer` 和 `tokens`。前者为 1 至 32,000 字的 Markdown 回答，事实使用 `[1]` 或 `[1][2]` 标注。资料不足时写明无法确认。后者为该题已知的 Token 总数，未提供时保留 `null`。程序不调用模型，无法核验填报用量或回答来源。
 3. 导入时重新执行本地检索与授权检查，按题号逐项核对问题、团队、分组、版本、检索配置、引用身份及片段顺序。表格可重新排序，缺题、重复、配置或证据变化会整表拒绝。校验值用于发现错配，无法证明作答者身份。作答表和复核表上限各为 32 MiB，命令只写入新文件。
 4. 原检索分数保持独立。`--json` 中的 `overall.answers` 列出实际引用的必需片段数、完整覆盖题数、相对检索损失覆盖的题号、用量填报范围和总数。编号越界或 Markdown 格式无法解析时，该题引用覆盖记零，单列 `invalid`。代码、删除线和图片说明中的编号不计入。未引用与拒答分开记录。段落缺标只作复核提示，标题和表头不计入段落。检索 P95 不含外部作答时间。
+
+### 在浏览器中离线作答
+
+1. 用浏览器打开 `output/evaluation/reviewer.html`，点「选择作答表」打开用 `--packet-out` 生成的 JSON。页面本身不含题库。请只向答题人提供其有权接触的作答表和空白网页，另由评审保管带判定依据的复核表。两个入口只区分格式，不能防止持有文件的人读取原始 JSON。
+2. 逐题核对可见片段。填写回答后，将光标放在事实后，点片段旁的「插入 [1]」添加编号。选中文字时，编号加在选区末尾。记录已有模型输出时保留原文，包括不准确的编号。页面提示标注情况，不会自动修正内容。Token 用量未知请留空，填 0 表示用量为零。
+3. 点「确认回答并继续」前可以切换题目，当前编辑保留为草稿。先确认或放弃全部草稿，再「导出进度」。关闭前核对下载的文件，下一次从同一入口打开它。进度文件保留未答题的空值，命令行会拒绝对未完成的表评分。
+4. 所有题目填好后点「导出作答表」，将下载的 `answers-complete.json` 保存在受控目录。用原命令加 `--answers-in` 评分，再加 `--review-out` 为这批实际回答生成[复核表](#人工复核)。网页只校验文件结构和引用格式，最终由评测命令重新检索并检查问题、版本和可见片段。
 
 ### 合并两组评测
 

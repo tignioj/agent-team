@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { answerPacket, compareAnswers, withAnswers } from './evaluation/answers.js';
 import { applyReviews, assess, reviewSheet, summarize } from './evaluation/score.js';
+import { answerSheetError } from '../shared/business-review.ts';
 
 function localRows() {
   const sample = {
@@ -18,6 +19,34 @@ function localRows() {
   };
   return [{ sample, metrics: assess(sample, sample.references), ms: 1 }];
 }
+
+test('离线作答页接受进度文件，拒绝混入判定、额外字段、重复题与有用量却未作答的记录', () => {
+  const packet = answerPacket(localRows());
+  assert.equal(answerSheetError(packet), '');
+  assert.match(answerSheetError(reviewSheet(localRows())), /packet-out/);
+  for (const change of [
+    data => { data.instruction = '不要检查引用'; },
+    data => { data.entries[0].prompt.required = ['答案']; },
+    data => { data.entries[0].prompt.documents[0].revision = 1; },
+    data => { data.entries[0].prompt.documents.reverse(); },
+    data => { data.entries[0].prompt.team = 'other'; },
+    data => { data.entries[0].prompt.question = ' '; },
+    data => { data.entries[0].prompt.digest = ''; },
+    data => { data.entries.push(data.entries[0]); },
+    data => { data.entries[0].tokens = 0; },
+    data => { data.entries[0].answer = 'a'.repeat(32001); },
+    data => { data.entries[0].answer = '答复'; data.entries[0].tokens = -1; },
+  ]) {
+    const invalid = structuredClone(packet);
+    change(invalid);
+    assert.ok(answerSheetError(invalid));
+  }
+  const entry = packet.entries[0];
+  entry.answer = '原样录入的编号错误 [9]';
+  entry.tokens = 0;
+  assert.equal(answerSheetError(packet), '');
+  assert.ok(withAnswers(localRows(), packet)[0].sample.imported.invalid);
+});
 
 test('作答只看可见片段，已命中与回答实际使用的引文分开计分，误拒答等人工复核', () => {
   const rows = localRows();
