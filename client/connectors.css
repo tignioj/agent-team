@@ -1,0 +1,7 @@
+.kb-services h3, .kb-services strong { display: block; margin-bottom: 4px; }
+.kb-services .row { flex-wrap: wrap; }
+.kb-services .list-item > div:first-child { min-width: 0; }
+.kb-services .muted { line-height: 1.7; }
+.kb-services .text-btn { font-size: 13px; }
+.kb-services .text-btn.red-text { color: #b82b32; }
+.kb-tabs { flex-wrap: wrap; }

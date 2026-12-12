@@ -97,12 +97,15 @@ function listMembers(req) {
   const space = getSpace(req.user, req.params.spaceId);
   if (!space.role) fail(403, '仅空间成员可以查看成员列表');
   const members = db.prepare(`
-    SELECT m.user_id, u.name, u.email, u.active, m.role, m.version
+    SELECT m.user_id, u.name, u.email, u.active, m.role, m.version, m.agent_access
     FROM members m JOIN users u ON u.id = m.user_id
     WHERE m.space_id = ?
     ORDER BY m.role = 'owner' DESC, m.role = 'admin' DESC, u.name
   `).all(space.id);
-  return { members };
+  const owner_rejoins = ['owner', 'admin'].includes(space.role) ? db.prepare(`
+    SELECT user_id, agent_denied FROM owner_rejoins WHERE tenant_id = ? AND space_id = ?
+  `).all(space.tenant_id, space.id) : [];
+  return { members, owner_rejoins };
 }
 
 function requireManager(space, role) {
@@ -115,6 +118,13 @@ function assignableRole(space, role) {
   requireManager(space, role);
   if (!['admin', 'editor', 'viewer'].includes(role)) fail(400, '角色无效');
   return role;
+}
+
+function agentAccess(space, body, previous = 'inherit') {
+  if (body.agent_access === undefined) return previous;
+  requireOwner(space);
+  if (!['inherit', 'allow', 'deny'].includes(body.agent_access)) fail(400, 'Agent 运行权限无效');
+  return body.agent_access;
 }
 
 // A space-wide revision keeps a re-added membership distinct from its deleted predecessor.
@@ -133,10 +143,16 @@ function addMember(req) {
   if (db.prepare('SELECT 1 FROM members WHERE space_id = ? AND user_id = ?').get(space.id, userId)) {
     fail(409, '该用户已是空间成员');
   }
+  const key = [space.tenant_id, space.id, userId];
+  const prior = db.prepare('SELECT agent_denied FROM owner_rejoins WHERE tenant_id=? AND space_id=? AND user_id=?')
+    .get(...key);
+  if (prior && space.role !== 'owner') fail(403, '该成员曾有单独权限限制，仅空间所有者可重新添加');
   const version = nextMembershipVersion(space.id);
-  db.prepare(`INSERT INTO members (tenant_id, space_id, user_id, role, version) VALUES (?, ?, ?, ?, ?)`)
-    .run(space.tenant_id, space.id, userId, role, version);
-  audit(req, 'member.add', { space_id: space.id, target_id: userId, version, detail: role });
+  const access = agentAccess(space, req.body, prior?.agent_denied ? 'deny' : 'inherit');
+  db.prepare(`INSERT INTO members (tenant_id, space_id, user_id, role, version, agent_access) VALUES (?, ?, ?, ?, ?, ?)`)
+    .run(...key, role, version, access);
+  if (prior) db.prepare('DELETE FROM owner_rejoins WHERE tenant_id=? AND space_id=? AND user_id=?').run(...key);
+  audit(req, 'member.add', { space_id: space.id, target_id: userId, version, detail: role + ' / ' + access });
   return { ok: true };
 }
 
@@ -146,7 +162,7 @@ function changeMember(req) {
   const leaving = req.method === 'DELETE' && userId === req.user.id;
   if (!space.role) fail(403, '需要空间成员权限');
   const member = db.prepare(`
-    SELECT m.role, m.version, u.active FROM members m JOIN users u ON m.user_id = u.id
+    SELECT m.role, m.version, m.agent_access, u.active FROM members m JOIN users u ON m.user_id = u.id
     WHERE m.space_id = ? AND m.user_id = ?
   `).get(space.id, userId);
   if (!member) fail(404, '找不到该成员');
@@ -159,6 +175,18 @@ function changeMember(req) {
       db.prepare('UPDATE spaces SET pending_owner_id = NULL WHERE id = ?').run(space.id);
       audit(req, 'transfer.cancel', event);
     }
+    // A replacement editor membership would restore every default action.
+    // Guard only lost restrictions, so ordinary departures remain reversible by admins.
+    const key = [space.tenant_id, space.id, userId];
+    const restricted = db.prepare(`SELECT 1 FROM resource_acl a JOIN resources r ON r.id=a.resource_id
+      WHERE a.tenant_id=? AND a.space_id=? AND a.user_id=? AND r.deleted_at IS NULL
+        AND a.access <> 'inherit' AND (a.access <> 'write' OR NOT a.can_download
+          OR (r.kind='agent' AND NOT a.can_run)
+          OR (r.kind='kb' AND (NOT a.can_search OR NOT a.can_read))) LIMIT 1`).get(...key);
+    if (member.agent_access === 'deny' || restricted) {
+      db.prepare('INSERT INTO owner_rejoins (tenant_id, space_id, user_id, agent_denied) VALUES (?,?,?,?)')
+        .run(...key, Number(member.agent_access === 'deny'));
+    }
     revokeMember(req, space.id, userId);
     db.prepare('DELETE FROM members WHERE space_id = ? AND user_id = ?').run(space.id, userId);
     audit(req, leaving ? 'member.leave' : 'member.remove', { ...event, detail: member.role });
@@ -166,9 +194,10 @@ function changeMember(req) {
     if (!member.active) fail(409, '该用户已停用');
     const role = assignableRole(space, req.body.role);
     if (member.role !== role) revokeMember(req, space.id, userId, true, role);
-    db.prepare('UPDATE members SET role = ?, version = ? WHERE space_id = ? AND user_id = ?')
-      .run(role, version, space.id, userId);
-    audit(req, 'member.role', { ...event, detail: member.role + ' → ' + role });
+    const access = agentAccess(space, req.body, member.agent_access);
+    db.prepare('UPDATE members SET role = ?, version = ?, agent_access = ? WHERE space_id = ? AND user_id = ?')
+      .run(role, version, access, space.id, userId);
+    audit(req, 'member.role', { ...event, detail: member.role + ' → ' + role + ' / ' + access });
   }
   return { ok: true };
 }

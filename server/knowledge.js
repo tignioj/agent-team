@@ -1,19 +1,7 @@
 import { audit, checkVersion, db, digest, fail, id, requiredText, route } from './core.js';
 import { context, readVersion, recordVersion, requestedVersion, requireResource } from './resource-access.js';
 import { chunkSize, maxQueryLength } from './indexing.js';
-
-// All item, listing and search endpoints share this snapshot and visibility rule.
-// Tightening a document to local also hides earlier publications. Sharing it
-// later only exposes the newly authorized revision, never the older snapshots.
-const visible = `d.tenant_id = $tenant AND d.resource_id = $resource
-  AND d.valid_from <= $version AND (d.valid_until IS NULL OR d.valid_until > $version)
-  AND ($shared = 0 OR (d.scope = 'shared' AND NOT EXISTS (
-    SELECT 1 FROM document_versions restriction
-    WHERE restriction.tenant_id = d.tenant_id AND restriction.resource_id = d.resource_id
-      AND restriction.document_id = d.document_id AND restriction.revision > d.revision AND restriction.scope = 'local'
-  )))`;
-const metadata = `d.document_id AS id, d.revision, d.name, d.size, d.scope,
-  d.status, d.chunk_count, d.error, d.created_at`;
+import { getDocument, listDocuments, visible } from './document-access.js';
 
 function access(req, action) {
   const reading = req.method === 'GET' || req.method === 'HEAD';
@@ -28,13 +16,6 @@ function access(req, action) {
   const params = { tenant: req.user.tenant_id, resource: resource.id, version, shared: Number(!!path.shared_id) };
   const event = { ...path, resource_id: resource.id, version };
   return { path, resource, params, event };
-}
-
-function getDocument(params, docId, withContent = false) {
-  const row = db.prepare(`SELECT ${metadata}${withContent ? ', d.content' : ''}
-    FROM document_versions d WHERE ${visible} AND d.document_id = $docId`).get({ ...params, docId });
-  if (!row) fail(404, '文档不存在或不可见');
-  return row;
 }
 
 function validateDocument(body, previous, canManage) {
@@ -54,20 +35,78 @@ function validateDocument(body, previous, canManage) {
   return { name, content, scope };
 }
 
+function insertRevision(req, resource, author, version, docId, previous, { name, content, scope }) {
+  const hash = digest(content);
+  const tenant = author.tenant_id;
+  const duplicate = db.prepare(`SELECT 1 FROM document_versions
+    WHERE tenant_id = ? AND resource_id = ? AND valid_until IS NULL
+      AND (digest = ? OR name = ? COLLATE NOCASE) AND document_id <> ? LIMIT 1`)
+    .get(tenant, resource.id, hash, name, docId);
+  if (duplicate) fail(409, '当前版本已存在同名或内容相同的文档');
+  db.prepare(`INSERT INTO document_versions (tenant_id, resource_id, document_id, revision,
+    valid_from, scope, name, content, size, digest, author_id, index_user_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(tenant, resource.id, docId, (previous?.revision ?? 0) + 1, version, scope, name, content,
+      Buffer.byteLength(content), hash, author.id, req.user.id);
+}
+
+// Replace one authoritative source snapshot atomically. Close all changed
+// revisions first so a batch may swap document names without a false conflict.
+export function syncDocuments(req, resource, connection, records) {
+  const { tenant_id: tenant } = req.user;
+  const old = new Map(db.prepare(`SELECT i.source_hash, i.document_id, d.name, d.digest, d.revision, d.scope
+    FROM imported_documents i JOIN document_versions d ON d.document_id = i.document_id
+    WHERE i.tenant_id = ? AND i.resource_id = ? AND i.connection_id = ?
+      AND i.retired = 0 AND d.valid_until IS NULL`).all(tenant, resource.id, connection.id)
+    .map(row => [row.source_hash, row]));
+  const next = new Map();
+  for (const record of records) {
+    const key = digest(requiredText(record?.id, '来源记录标识', 2048));
+    if (next.has(key)) fail(400, '数据源包含重复记录标识');
+    const scope = connection.share && record.scope !== 'local' ? 'shared' : 'local';
+    if (record.scope !== undefined && !['shared', 'local'].includes(record.scope)) fail(400, '上游可见范围无效');
+    const doc = validateDocument({ ...record, scope }, null, true);
+    next.set(key, doc);
+  }
+  const changed = new Set([...old.keys(), ...next.keys()]);
+  for (const [key, doc] of next) {
+    const prior = old.get(key);
+    if (prior?.name === doc.name && prior.scope === doc.scope && prior.digest === digest(doc.content)) {
+      changed.delete(key);
+    }
+  }
+  if (!changed.size) return { version: resource.version, changed: 0 };
+  const version = resource.version + 1;
+  recordVersion(req.user, resource.id, version, readVersion(req.user, resource.id, resource.version));
+  for (const key of changed) {
+    const prior = old.get(key);
+    if (!prior) continue;
+    db.prepare(`UPDATE document_versions SET valid_until = ?
+      WHERE tenant_id = ? AND resource_id = ? AND document_id = ? AND valid_until IS NULL`)
+      .run(version, tenant, resource.id, prior.document_id);
+    if (!next.has(key)) {
+      db.prepare('UPDATE imported_documents SET retired = 1 WHERE document_id = ?').run(prior.document_id);
+    }
+  }
+  for (const key of changed) {
+    if (!next.has(key)) continue;
+    const prior = old.get(key);
+    const docId = prior?.document_id ?? id();
+    if (!prior) {
+      db.prepare(`INSERT INTO imported_documents (document_id, tenant_id, resource_id, connection_id, source_hash)
+        VALUES (?, ?, ?, ?, ?)`).run(docId, tenant, resource.id, connection.id, key);
+    }
+    insertRevision(req, resource, req.user, version, docId, prior, next.get(key));
+  }
+  return { version, changed: changed.size };
+}
+
 function applyChange(req, resource, author, operation, docId, previous, change) {
   const { tenant_id: tenant } = author;
   const { name, content, scope } = change;
   const version = resource.version + 1;
-  const hash = operation === 'remove' ? null : digest(content);
-  if (hash) {
-    const duplicate = db.prepare(`SELECT 1 FROM document_versions
-      WHERE tenant_id = ? AND resource_id = ? AND valid_until IS NULL
-        AND (digest = ? OR name = ? COLLATE NOCASE) AND document_id <> ? LIMIT 1`)
-      .get(tenant, resource.id, hash, name, docId);
-    if (duplicate) fail(409, '当前版本已存在同名或内容相同的文档');
-    if (previous && previous.name === name && previous.scope === scope && previous.content === content) {
-      fail(409, '文档没有变化');
-    }
+  if (operation !== 'remove' && previous && previous.name === name && previous.scope === scope && previous.content === content) {
+    fail(409, '文档没有变化');
   }
   recordVersion(author, resource.id, version, readVersion(author, resource.id, resource.version));
   if (previous) {
@@ -81,11 +120,7 @@ function applyChange(req, resource, author, operation, docId, previous, change) 
         AND id IN (SELECT draft_id FROM document_drafts WHERE document_id = ?)`).run(tenant, resource.id, docId);
   }
   if (operation !== 'remove') {
-    db.prepare(`INSERT INTO document_versions (tenant_id, resource_id, document_id, revision,
-      valid_from, scope, name, content, size, digest, author_id, index_user_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(tenant, resource.id, docId, (previous?.revision ?? 0) + 1, version, scope, name, content,
-        Buffer.byteLength(content), hash, author.id, req.user.id);
+    insertRevision(req, resource, author, version, docId, previous, change);
   }
   audit(req, 'document.' + operation, {
     space_id: resource.space_id, resource_id: resource.id, version, target_id: docId,
@@ -99,6 +134,7 @@ function mutate(req, operation) {
   const docId = operation === 'create' ? id() : req.params.docId;
   if (operation !== 'create' && !resource.can_read) fail(403, '修改文档需要原文访问权限');
   const previous = operation === 'create' ? null : getDocument(params, docId, true);
+  if (previous?.imported) fail(403, '同步文档由数据源管理，请在来源系统修改');
   const change = operation === 'remove' ? { name: previous.name, scope: previous.scope, content: '' }
     : validateDocument(req.body, previous, resource.can_manage);
   if (!path.shared_id) return applyChange(req, resource, req.user, operation, docId, previous, change);
@@ -127,7 +163,7 @@ export function applyDocumentDraft(req, draft, document, current, resource) {
   applyChange(req, resource, author, operation, docId, previous, { name, content: draft.content, scope: 'shared' });
 }
 
-function search(req) {
+export function search(req) {
   const { params, event } = access(req, 'can_search');
   const q = requiredText(req.query.q, '检索关键词', maxQueryLength);
   if (!q.isWellFormed()) fail(400, '检索关键词无效');
@@ -165,8 +201,7 @@ export default function registerKnowledge(app) {
   const root = '/api/resources/:id/documents';
   app.get(root, route(req => {
     const { params, event } = access(req);
-    const documents = db.prepare(`SELECT ${metadata} FROM document_versions d
-      WHERE ${visible} ORDER BY d.valid_from DESC`).all(params);
+    const documents = listDocuments(params);
     audit(req, 'document.list', event);
     return { documents, version: params.version };
   }));

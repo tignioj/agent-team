@@ -2,9 +2,11 @@ import express from 'express';
 import { Worker } from 'node:worker_threads';
 import { resolve } from 'node:path';
 import { createApp } from './app.js';
+import { startSourceSync } from './connectors.js';
 import { processNextJob } from './resources.js';
 
 const app = createApp();
+startSourceSync();
 const host = process.env.HOST || '127.0.0.1';
 const port = Number(process.env.PORT || 3100);
 if (process.argv.includes('--dev')) {

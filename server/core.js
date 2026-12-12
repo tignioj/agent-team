@@ -11,7 +11,7 @@ db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mo
 export function initialize() {
   db.exec('BEGIN IMMEDIATE');
   try {
-    for (const schema of ['core', 'spaces', 'resources', 'knowledge']) {
+    for (const schema of ['core', 'spaces', 'resources', 'knowledge', 'agents', 'apps', 'connectors', 'oidc']) {
       db.exec(readFileSync(new URL('./' + schema + '.sql', import.meta.url), 'utf8'));
     }
     // Upgrade existing phase-one databases atomically. Preserve legacy KB descriptions.
@@ -21,10 +21,14 @@ export function initialize() {
       return true;
     }
     addColumn('resources', 'deleted_at', 'TEXT');
+    addColumn('members', 'agent_access', "TEXT NOT NULL DEFAULT 'inherit' CHECK (agent_access IN ('inherit','allow','deny'))");
+    addColumn('agent_policies', 'daily_model_calls', 'INTEGER NOT NULL DEFAULT 20000 CHECK(daily_model_calls BETWEEN 1 AND 20000)');
+    addColumn('agent_runs', 'stopped_by', 'TEXT REFERENCES users(id)');
     if (addColumn('resource_versions', 'name', 'TEXT')) {
       db.exec('UPDATE resource_versions SET name = (SELECT name FROM resources WHERE id = resource_id)');
     }
     for (const table of ['resource_acl', 'grants']) {
+      addColumn(table, 'can_run', 'INTEGER NOT NULL DEFAULT 0 CHECK (can_run IN (0,1))');
       for (const action of ['can_search', 'can_read']) {
         addColumn(table, action, 'INTEGER NOT NULL DEFAULT 1 CHECK (' + action + ' IN (0,1))');
       }
@@ -69,7 +73,7 @@ export function audit(req, action, event = {}) {
   );
 }
 
-function identify(req) {
+export function identify(req) {
   const token = req.headers.cookie?.match(/(?:^|;\s*)team_sid=([\da-f]{64})(?:;|$)/)?.[1];
   if (!token) return;
   req.sessionDigest = digest(token);
@@ -101,31 +105,38 @@ function decisionLabel(value) {
     .includes(value) ? value : ':decision';
 }
 
-// All authenticated reads, authorization decisions and writes share a single snapshot.
-// Keep handlers synchronous so another request cannot enter an open transaction.
-export function route(handler, { publicAccess = false, optionalSession = false } = {}) {
-  return (req, res, next) => {
-    try {
-      db.exec('BEGIN IMMEDIATE');
-      if (!publicAccess) {
-        req.user = identify(req);
-        if (!req.user && !optionalSession) fail(401, '请登录后继续');
-        if (req.get('X-Acting-User') && req.get('X-Acting-User') !== req.user?.id) {
-          fail(401, '登录账号已切换，请刷新页面');
-        }
+// Never hold a SQLite lock across I/O. An async endpoint must re-enter withSession
+// after waiting and re-authorize its operations against the new snapshot.
+export function withSession(req, handler, { publicAccess = false, optionalSession = false } = {}) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (!publicAccess) {
+      const previous = req.user?.id;
+      req.user = identify(req);
+      if (!req.user && !optionalSession) fail(401, '请登录后继续');
+      if ((previous && previous !== req.user?.id) ||
+          (req.get('X-Acting-User') && req.get('X-Acting-User') !== req.user?.id)) {
+        fail(401, '登录账号已切换，请刷新页面');
       }
-      const result = handler(req);
-      if (result instanceof Promise) throw new Error('Async transaction handler');
-      db.exec('COMMIT');
-      if (typeof result?.fileContent === 'string') {
-        res.attachment(result.fileName).type('text/plain').send(result.fileContent);
-      } else {
-        res.json(result ?? { ok: true });
-      }
-    } catch (error) {
-      if (db.isTransaction) db.exec('ROLLBACK');
-      if (req.user && [403, 404, 409].includes(error.status)) logDenied(req, error.message);
-      next(error);
+    }
+    const result = handler(req);
+    if (result instanceof Promise) throw new Error('Async transaction handler');
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    if (req.user && [403, 404, 409, 429].includes(error.status)) logDenied(req, error.message);
+    throw error;
+  }
+}
+
+export function route(handler, options) {
+  return (req, res) => {
+    const result = withSession(req, handler, options);
+    if (typeof result?.fileContent === 'string') {
+      res.attachment(result.fileName).type('text/plain').send(result.fileContent);
+    } else {
+      res.json(result ?? { ok: true });
     }
   };
 }

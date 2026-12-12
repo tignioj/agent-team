@@ -69,6 +69,7 @@ export function MembersPage(props) {
 function Members({ space, data, users, refresh, notify }) {
   const path = `/spaces/${space.id}`;
   const [members, setMembers] = useState([]);
+  const [rejoins, setRejoins] = useState([]);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
   const changes = useChanges(refresh, notify);
@@ -83,11 +84,13 @@ function Members({ space, data, users, refresh, notify }) {
     api(`${path}/members`).then(result => {
       if (current) {
         setMembers(result.members);
+        setRejoins(result.owner_rejoins);
         setError('');
       }
     }).catch(reason => {
       if (current) {
         setMembers([]);
+        setRejoins([]);
         setError(reason.message);
       }
     });
@@ -95,6 +98,8 @@ function Members({ space, data, users, refresh, notify }) {
   }, [path, data]);
 
   const memberIds = new Set(members.map(member => member.user_id));
+  const ownerOnly = new Map(rejoins.map(item => [item.user_id, item]));
+  const prior = ownerOnly.get(dialog?.userId);
   const available = users.filter(user => user.active && !memberIds.has(user.id));
   const filtered = members.filter(member =>
     `${member.name} ${member.email}`.toLowerCase().includes(query.trim().toLowerCase())
@@ -120,13 +125,13 @@ function Members({ space, data, users, refresh, notify }) {
     save(`${path}/transfer/${decision}`, { version: transfer.version }, message);
   }
 
-  function changeMember({ user_id, role }) {
+  function changeMember({ user_id, role, agent_access }) {
     const member = dialog.member;
     if (member) {
-      return save(`${path}/members/${member.user_id}`, { role, version: member.version },
-        '成员角色已更新', 'PATCH');
+      return save(`${path}/members/${member.user_id}`, { role, agent_access, version: member.version },
+        '成员权限已更新', 'PATCH');
     }
-    return save(`${path}/members`, { user_id, role }, '成员已添加');
+    return save(`${path}/members`, { user_id, role, agent_access }, '成员已添加');
   }
 
   return (
@@ -175,7 +180,8 @@ function Members({ space, data, users, refresh, notify }) {
                   </td>
                   <td><span className={member.role === 'owner' ? 'badge green' : 'badge'}>
                     {roleNames[member.role]}
-                  </span></td>
+                  </span>{member.role !== 'owner' && member.agent_access !== 'inherit' &&
+                    <div className="muted small-text">{member.agent_access === 'deny' ? '禁止运行 Agent' : '允许运行 Agent'}</div>}</td>
                   <td><div className="gov-actions">
                     {editable && !!member.active && <button className="btn small ghost"
                       onClick={() => setDialog({ type: 'role', member })}>调整角色</button>}
@@ -211,16 +217,29 @@ function Members({ space, data, users, refresh, notify }) {
           submitLabel={dialog.member ? '保存' : '添加'} onSubmit={changeMember}>
           {dialog.member ? <div className="row"><Avatar name={dialog.member.name} />{dialog.member.name}</div> :
             <label className="field">企业成员
-              <select name="user_id" defaultValue="" required autoFocus>
+              <select name="user_id" defaultValue="" required autoFocus
+                onChange={event => setDialog({ type: 'add', userId: event.target.value })}>
                 <option value="" disabled>选择要添加的成员</option>
-                {available.map(user => <option key={user.id} value={user.id}>{user.name} · {user.email}</option>)}
+                {available.map(user => <option key={user.id} value={user.id} disabled={!owner && ownerOnly.has(user.id)}>
+                  {user.name} · {user.email}{!owner && ownerOnly.has(user.id) ? '（仅所有者可重新添加）' : ''}
+                </option>)}
               </select>
+              {owner && prior && <small className="muted">该成员离开前有单独限制。重新加入后按本次设置授权，原资源权限例外已清除。</small>}
             </label>}
           <label className="field">空间角色
             <select name="role" defaultValue={dialog.member?.role || 'viewer'}>
               {roles.map(role => <option key={role} value={role}>{roleNames[role]}</option>)}
             </select>
           </label>
+          {owner && <label className="field">Agent 运行权限
+            <select name="agent_access" key={dialog.userId}
+              defaultValue={dialog.member?.agent_access || (prior?.agent_denied ? 'deny' : 'inherit')}>
+              <option value="inherit">跟随角色（访客默认关闭）</option>
+              <option value="allow">允许使用已授权的 Agent</option>
+              <option value="deny">禁止在本空间及共享空间运行</option>
+            </select>
+            <small className="muted">禁止运行优先于单项授权。开启后仍需满足资源和知识库权限。</small>
+          </label>}
         </ActionForm>}
     </>
   );

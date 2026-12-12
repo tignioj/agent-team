@@ -4,6 +4,7 @@ import { rateLimit } from 'express-rate-limit';
 import { audit, checkVersion, db, digest, fail, id, requiredText, route } from './core.js';
 import { revokeUserWork } from './resources.js';
 import { spaceDirectory } from './spaces.js';
+import registerOidc from './oidc.js';
 
 const derive = promisify(scrypt);
 const randomToken = () => randomBytes(32).toString('hex');
@@ -41,12 +42,12 @@ async function prepareAccount(req, res, next) {
   next();
 }
 
-function startSession(req, userId, tenantId, action) {
+function startSession(req, userId, tenantId, action, detail) {
   const token = randomToken();
   db.prepare('DELETE FROM sessions WHERE expires_at<=?').run(Date.now());
   db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(digest(token), userId, Date.now() + 12 * hour);
   req.user = { id: userId, tenant_id: tenantId };
-  audit(req, action);
+  audit(req, action, { detail });
   req.res.cookie('team_sid', token, { ...cookie, maxAge: 12 * hour });
   return { id: userId };
 }
@@ -73,9 +74,11 @@ async function verifyPassword(req, res, next) {
   const email = address(req.body.email);
   if (typeof password !== 'string' || password.length > 256) fail(400, '请输入密码');
   const account = db.prepare('SELECT id,tenant_id,password_hash,active FROM users WHERE email=?').get(email);
-  const [salt, hex] = account?.password_hash.split(':') ?? [randomToken(), '00'.repeat(64)];
+  // Federated-only accounts have no password. Still do the same expensive derivation.
+  const local = /^[a-f0-9]{64}:[a-f0-9]{128}$/.test(account?.password_hash);
+  const [salt, hex] = local ? account.password_hash.split(':') : [randomToken(), '00'.repeat(64)];
   const match = timingSafeEqual(await key(password, salt), Buffer.from(hex, 'hex'));
-  if (!account?.active || !match) {
+  if (!account?.active || !local || !match) {
     if (account) {
       audit({ user: { tenant_id: account.tenant_id } }, 'session.login',
         { target_id: account.id, result: 'denied' });
@@ -87,6 +90,7 @@ async function verifyPassword(req, res, next) {
 }
 
 export default function registerAccounts(app) {
+  const oidc = registerOidc(app, { startSession, address, invitation, randomToken, cookie });
   const open = { publicAccess: true };
   const throttle = rateLimit({
     windowMs: 15 * 60_000, limit: 40, skipSuccessfulRequests: true,
@@ -119,7 +123,11 @@ export default function registerAccounts(app) {
       WHERE tenant_id=? AND (active=1 OR ?=1) ORDER BY created_at, name`).all(tenant_id, is_admin);
     const invites = is_admin ? db.prepare(`SELECT id,email,expires_at FROM invitations
       WHERE tenant_id=? AND expires_at>? ORDER BY expires_at DESC`).all(tenant_id, Date.now()) : [];
-    return { user: req.user, tenant, users, invites, ...spaceDirectory(req) };
+    const identity = tenant_id === oidc.tenantId ? {
+      linked: !!db.prepare('SELECT 1 FROM oidc_identities WHERE user_id=?').get(req.user.id),
+      local: oidc.local,
+    } : null;
+    return { user: req.user, tenant, users, invites, oidc: identity, ...spaceDirectory(req) };
   }, { optionalSession: true }));
 
   app.post('/api/invitations', route(req => {
@@ -149,8 +157,8 @@ export default function registerAccounts(app) {
   }));
 
   app.post('/api/invitations/inspect', throttle, route(req => {
-    const { email, tenant_name } = invitation(req.body.token);
-    return { email, tenant_name };
+    const { email, tenant_name, tenant_id } = invitation(req.body.token);
+    return { email, tenant_name, oidc: tenant_id === oidc.tenantId };
   }, open));
 
   app.post('/api/invitations/accept', throttle, prepareAccount, route(req => {

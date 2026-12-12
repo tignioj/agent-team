@@ -1,0 +1,165 @@
+import { randomBytes } from 'node:crypto';
+import { rateLimit } from 'express-rate-limit';
+import { audit, checkVersion, db, digest, fail, id, requiredText, route, withSession } from './core.js';
+import { context, requireResource } from './resource-access.js';
+import { syncDocuments } from './knowledge.js';
+import { catalog } from './source-client.js';
+import { claimSource, runSource, schedule } from './source-sync.js';
+import registerMcp from './mcp.js';
+
+function access(req, manage = true) {
+  const reading = ['GET', 'HEAD'].includes(req.method);
+  const input = reading ? req.query : req.body;
+  const path = context(input);
+  const resource = requireResource(req.user, path, req.params.id);
+  if (resource.kind !== 'kb') fail(400, '请选择知识库');
+  if (manage && !resource.can_manage) fail(403, '仅来源空间所有者可以管理数据源和 MCP 服务');
+  if (!reading) checkVersion(resource, input.version);
+  return { resource, path, event: { ...path, resource_id: resource.id, version: resource.version } };
+}
+
+function overview(req) {
+  const { resource, path } = access(req, false);
+  const endpoints = db.prepare(`SELECT e.id, e.name, e.shared_id, h.name AS shared_name, t.expires_at
+    FROM mcp_endpoints e LEFT JOIN hubs h ON h.id = e.shared_id
+    LEFT JOIN mcp_tokens t ON t.endpoint_id = e.id AND t.space_id = ? AND t.user_id = ? AND t.expires_at > ?
+      AND t.grant_id IS ?
+    WHERE e.tenant_id = ? AND e.resource_id = ? AND (? OR e.shared_id IS ?)`)
+    .all(path.space_id, req.user.id, Date.now(), resource.grant_id, req.user.tenant_id,
+      resource.id, Number(resource.can_manage), path.shared_id);
+  if (!resource.can_manage) return { endpoints };
+  const sources = catalog(resource.space_id);
+  const connections = db.prepare(`SELECT c.id, source_key, source_ref, share, synced_at, expires_at,
+      s.id AS schedule_id, s.minutes, s.next_at, s.failures,
+      syncing_until, (SELECT count(*) FROM imported_documents i
+        WHERE i.connection_id = c.id AND i.retired = 0) AS document_count
+    FROM data_connections c LEFT JOIN source_schedules s ON s.connection_id = c.id
+    WHERE c.tenant_id = ? AND c.resource_id = ? AND disconnected = 0`)
+    .all(req.user.tenant_id, resource.id).map(({ source_ref, ...item }) => ({
+      ...item, available: sources.some(s => s.id === item.source_key && s.ref === source_ref),
+    }));
+  return { endpoints, connections, sources: sources.map(({ id, kind, name, allow_share }) =>
+    ({ id, kind, name, allow_share })) };
+}
+
+function createConnection(req) {
+  const { resource, event } = access(req);
+  const source = catalog(resource.space_id).find(s => s.id === req.body.source_key);
+  if (!source) fail(403, '请使用获准接入本空间的数据源');
+  const share = req.body.share === true;
+  if (share && !source.allow_share) fail(403, '此数据源仅供本空间使用');
+  const connectionId = id();
+  const result = db.prepare(`INSERT OR IGNORE INTO data_connections
+    (id, tenant_id, resource_id, source_key, source_ref, share) VALUES (?, ?, ?, ?, ?, ?)`)
+    .run(connectionId, req.user.tenant_id, resource.id, source.id, source.ref, Number(share));
+  if (!result.changes) fail(409, '此数据源已接入');
+  audit(req, 'source.create', { ...event, target_id: connectionId, detail: share ? '可随知识库共享' : '仅本空间' });
+  return { id: connectionId };
+}
+
+function connectionFor(req) {
+  const { resource, event } = access(req);
+  const connection = db.prepare(`SELECT * FROM data_connections
+    WHERE id = ? AND tenant_id = ? AND resource_id = ? AND disconnected = 0`)
+    .get(req.params.connectionId, req.user.tenant_id, resource.id);
+  if (!connection) fail(404, '数据源未接入或已断开');
+  return { resource, connection, event: { ...event, target_id: connection.id } };
+}
+
+function disconnect(req) {
+  const { resource, connection, event } = connectionFor(req);
+  const result = syncDocuments(req, resource, connection, []);
+  db.prepare('UPDATE data_connections SET disconnected = 1, expires_at = 0 WHERE id = ?').run(connection.id);
+  audit(req, 'source.disconnect', { ...event, version: result.version });
+  return result;
+}
+
+async function sync(req, res) {
+  const authorize = operation => withSession(req, () => operation(connectionFor(req)));
+  const job = authorize(state => claimSource(req, state));
+  res.json(await runSource(job, authorize));
+}
+
+function publish(req) {
+  const { resource, event } = access(req);
+  const name = requiredText(req.body.name, '服务名称');
+  const hub = req.body.hub_id == null ? null : requiredText(req.body.hub_id, '共享空间');
+  if (hub && !db.prepare(`SELECT 1 FROM grants g JOIN participation p ON p.hub_id = g.shared_id
+    JOIN hubs h ON h.id = g.shared_id WHERE g.tenant_id = ? AND g.resource_id = ? AND g.active = 1
+    AND g.shared_id = ? AND p.space_id = ? AND p.status = 'active' AND h.dissolved_at IS NULL`)
+    .get(req.user.tenant_id, resource.id, hub, resource.space_id)) fail(403, '请先向目标共享空间授权知识库');
+  const endpointId = id();
+  const result = db.prepare(`INSERT OR IGNORE INTO mcp_endpoints (id, tenant_id, resource_id, shared_id, name)
+    VALUES (?, ?, ?, ?, ?)`).run(endpointId, req.user.tenant_id, resource.id, hub, name);
+  if (!result.changes) fail(409, '此范围已有 MCP 服务');
+  audit(req, 'mcp.create', { ...event, shared_id: hub, target_id: endpointId });
+  return { id: endpointId };
+}
+
+function stop(req) {
+  const { resource, event } = access(req);
+  const endpoint = db.prepare(`DELETE FROM mcp_endpoints WHERE id = ? AND tenant_id = ? AND resource_id = ?
+    RETURNING id, shared_id`).get(req.params.endpointId, req.user.tenant_id, resource.id);
+  if (!endpoint) fail(404, '服务不存在');
+  audit(req, 'mcp.stop', { ...event, shared_id: endpoint.shared_id, target_id: endpoint.id });
+}
+
+function token(req) {
+  const { resource, path, event } = access(req, false);
+  const target = req.params.endpointId;
+  if (!db.prepare(`SELECT 1 FROM mcp_endpoints WHERE id = ? AND tenant_id = ? AND resource_id = ? AND shared_id IS ?`)
+    .get(target, req.user.tenant_id, resource.id, path.shared_id)) fail(403, '当前路径无此服务');
+  db.prepare('DELETE FROM mcp_tokens WHERE (endpoint_id = ? AND user_id = ? AND space_id = ?) OR expires_at <= ?')
+    .run(target, req.user.id, path.space_id, Date.now());
+  if (req.method === 'DELETE') {
+    audit(req, 'mcp.revoke', { ...event, target_id: target });
+    return;
+  }
+  const search = req.body.can_search === true;
+  const read = req.body.can_read === true;
+  if ((!search && !read) || (search && !resource.can_search) || (read && !resource.can_read)) {
+    fail(403, '请选择已有的检索或原文读取权限');
+  }
+  const bearer = randomBytes(32).toString('hex');
+  const expires = Date.now() + 12 * 3600_000;
+  db.prepare(`INSERT INTO mcp_tokens
+    (digest, tenant_id, endpoint_id, user_id, space_id, grant_id, can_search, can_read, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(digest(bearer), req.user.tenant_id, target, req.user.id, path.space_id, resource.grant_id,
+      Number(search), Number(read), expires);
+  audit(req, 'mcp.issue', { ...event, target_id: target, detail: [search && 'search', read && 'get_document'].filter(Boolean).join(' + ') });
+  return { token: bearer, expires_at: expires };
+}
+
+export default function registerConnectors(app) {
+  // A removed source or changed allowlist must not keep serving cached data
+  // until the old TTL expires after a restart.
+  const live = db.prepare(`SELECT c.id, c.source_key, c.source_ref, r.space_id
+    FROM data_connections c JOIN resources r ON r.id = c.resource_id
+    WHERE c.disconnected = 0 AND (c.expires_at > ? OR EXISTS (SELECT 1 FROM source_schedules s WHERE s.connection_id = c.id))`).all(Date.now());
+  for (const item of live) {
+    const source = catalog(item.space_id).find(s => s.id === item.source_key && s.ref === item.source_ref);
+    if (!source || (source.tokenEnv && !process.env[source.tokenEnv])) {
+      db.prepare('UPDATE data_connections SET expires_at = 0 WHERE id = ?').run(item.id);
+      db.prepare('DELETE FROM source_schedules WHERE connection_id = ?').run(item.id);
+    }
+  }
+  const base = '/api/resources/:id/connectors';
+  app.get(base, route(overview));
+  app.post(base, route(createConnection));
+  app.post(base + '/:connectionId/sync', rateLimit({
+    windowMs: 60_000, limit: 15, message: { error: '同步请求过于频繁' },
+  }), sync);
+  const plan = route(req => schedule(req, connectionFor(req)));
+  app.put(base + '/:connectionId/schedule', plan);
+  app.delete(base + '/:connectionId/schedule', plan);
+  app.delete(base + '/:connectionId', route(disconnect));
+  const servers = '/api/resources/:id/mcp';
+  app.post(servers, route(publish));
+  app.delete(servers + '/:endpointId', route(stop));
+  app.post(servers + '/:endpointId/token', route(token));
+  app.delete(servers + '/:endpointId/token', route(token));
+  registerMcp(app);
+}
+
+export { startSourceSync } from './source-sync.js';

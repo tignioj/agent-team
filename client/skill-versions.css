@@ -1,0 +1,21 @@
+.skill-readonly { gap: 5px; }
+.skill-versions { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 18px; margin-bottom: 18px; }
+.skill-versions-menu { display: flex; flex-direction: column; gap: 4px; max-height: 42dvh; overflow: auto; }
+.skill-versions-menu button { text-align: left; padding: 11px 13px; border-radius: 8px; }
+.skill-versions-menu button:hover { background: var(--bg); }
+.skill-versions-menu button[aria-pressed=true] { background: #e5f5ee; color: var(--accent); }
+.skill-versions-menu button:focus-visible { outline-offset: -2px; }
+.skill-versions-menu span { font-size: 12px; margin-left: 9px; }
+.skill-versions-menu small { display: block; color: var(--muted); margin-top: 3px; }
+.skill-version-detail .row, .skill-version-actions { flex-wrap: wrap; }
+.skill-version-detail > p { margin: 5px 0 12px; }
+.skill-version-detail pre {
+  min-height: 132px; max-height: 34dvh; overflow: auto; padding: 14px;
+  white-space: pre-wrap; font-family: inherit; line-height: 1.75; background: var(--bg); border-radius: 8px;
+}
+@media (max-width: 560px) {
+  .skill-versions { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .skill-versions-menu { flex-direction: row; padding-bottom: 4px; }
+  .skill-versions-menu button { flex: none; }
+  .skill-version-actions .btn { flex: 1; }
+}

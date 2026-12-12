@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Download, FilePlus2, FileText, Files, LoaderCircle, LockKeyhole, Pencil, RefreshCw,
-  Search, Trash2, Upload,
+  Plug, Search, Trash2, Upload,
 } from 'lucide-react';
 import { api, Confirm, Empty, formatTime, Modal } from './ui.jsx';
+import Connectors from './Connectors.jsx';
 import './knowledge.css';
 
 const maxBytes = 512 * 1024;
@@ -185,11 +186,10 @@ function SearchPanel({ url, documents, canRead, open }) {
   </div>;
 }
 
-function Documents({ resource, context, reload, notify, base, query }) {
+function Documents({ resource, context, reload, notify, base, query, tab, setTab }) {
   const [documents, setDocuments] = useState(null);
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
-  const [search, setSearch] = useState(false);
   const [modal, setModal] = useState(null);
   const shared = !!context.shared_id;
   const body = { ...context, version: resource.version };
@@ -255,21 +255,25 @@ function Documents({ resource, context, reload, notify, base, query }) {
   return <section className="panel kb-panel">
     <div className="toolbar between">
       <div className="row kb-tabs">
-        <button className="btn small ghost" aria-pressed={!search} onClick={() => setSearch(false)}>
+        <button className="btn small ghost" aria-pressed={tab === 'docs'} onClick={() => setTab('docs')}>
           <Files />文档{documents && ' · ' + documents.length}
         </button>
-        {resource.can_search && <button className="btn small ghost" aria-pressed={search} onClick={() => setSearch(true)}>
+        {resource.can_search && <button className="btn small ghost" aria-pressed={tab === 'search'} onClick={() => setTab('search')}>
           <Search />检索测试</button>}
+        {(shared || resource.version === resource.versions[0]?.version) &&
+          <button className="btn small ghost" aria-pressed={tab === 'connect'} onClick={() => setTab('connect')}>
+            <Plug />{resource.can_manage ? '数据源与 MCP' : 'MCP 服务'}</button>}
       </div>
-      {resource.can_write && <div className="row">
+      {resource.can_write && tab !== 'connect' && <div className="row">
         <button className="btn small" onClick={() => setModal({ mode: 'create' })}><FilePlus2 />新建文档</button>
         <button className="btn small primary" onClick={() => setModal({ mode: 'upload' })}><Upload />上传文档</button>
       </div>}
     </div>
-    {error ? <div className="row list-item"><p className="error" role="alert">{error}</p>
+    {tab === 'connect' ? <Connectors {...{ resource, context, reload, notify }} />
+    : error ? <div className="row list-item"><p className="error" role="alert">{error}</p>
       <button className="btn small" onClick={reload}>重试</button></div>
     : !documents ? <p className="muted list-item" role="status">正在加载文档…</p>
-    : search ? <SearchPanel url={base + '/search?' + query} documents={documents}
+    : tab === 'search' ? <SearchPanel url={base + '/search?' + query} documents={documents}
         canRead={resource.can_read} open={open} />
     : !documents.length ? <Empty icon={Files} title="当前版本暂无文档" description={resource.can_write ?
         '上传 TXT 或 Markdown 文件，也可以直接新建文档。' : undefined} />
@@ -279,6 +283,7 @@ function Documents({ resource, context, reload, notify, base, query }) {
         {resource.can_read ? <button className="resource-link" onClick={() => open('read', item)}>
           <strong>{item.name}</strong></button> : <strong>{item.name}</strong>}
         <div className="muted small-text">v{item.revision} · {fileSize(item.size)} · {formatTime(item.created_at)}
+          {!!item.imported && <span> · 数据源同步</span>}
           {item.scope === 'local' && <span> · <LockKeyhole size={12} /> 仅本空间</span>}</div>
       </div>
       <div className="row kb-status">
@@ -288,10 +293,10 @@ function Documents({ resource, context, reload, notify, base, query }) {
             {!shared && resource.can_write && <button className="text-btn" onClick={() => retry(item)}>
               <RefreshCw size={13} />重试</button>}</>}
       </div>
-      {(resource.can_download || edit) && <div className="row kb-actions">
+      {(resource.can_download || (edit && !item.imported)) && <div className="row kb-actions">
         {resource.can_download && <a className="icon-btn" href={download(item)} download title="下载原文"
           aria-label={'下载 ' + item.name}><Download size={16} /></a>}
-        {edit && <>
+        {edit && !item.imported && <>
           <button className="icon-btn" title={shared ? '提交修订' : '编辑文档'} aria-label={'编辑 ' + item.name}
             onClick={() => open('edit', item)}><Pencil size={16} /></button>
           <button className="icon-btn" title={shared ? '申请移除' : '移除文档'} aria-label={'移除 ' + item.name}
@@ -314,9 +319,10 @@ function Documents({ resource, context, reload, notify, base, query }) {
 
 export default function Knowledge(props) {
   const { resource, context } = props;
+  const [tab, setTab] = useState('docs');
   const base = '/resources/' + resource.id + '/documents';
   const query = new URLSearchParams({ ...context, version: resource.version }).toString();
   const key = [base, query, resource.grant_id, resource.can_manage, resource.can_write,
     resource.can_read, resource.can_search, resource.can_download].join('|');
-  return <Documents key={key} base={base} query={query} {...props} />;
+  return <Documents key={key} base={base} query={query} tab={tab} setTab={setTab} {...props} />;
 }

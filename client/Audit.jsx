@@ -3,6 +3,16 @@ import { ScrollText } from 'lucide-react';
 import { api, Empty, formatTime, PageHeader, roleNames } from './ui.jsx';
 
 const operations = {
+  'oidc.provision': '单点登录加入企业', 'oidc.link': '绑定企业身份',
+  'skill.create': '创建技能', 'skill.update': '更新技能', 'skill.enable': '启用技能', 'skill.disable': '停用技能',
+  'agent.model': '调用模型', 'agent.start': '启动 Agent', 'agent.complete': '完成 Agent 任务', 'agent.failed': 'Agent 任务失败',
+  'agent.stop': '停止 Agent 任务',
+  'agent.policy': '调整运行策略', 'app.deploy': '部署应用', 'app.rollback': '回滚应用',
+  'app.stop': '停止应用', 'app.query': '查询应用', 'source.create': '接入数据源', 'source.start': '开始同步',
+  'source.schedule': '设置定时同步', 'source.unschedule': '停止定时同步', 'agent.limits': '调整 Agent 能力上限',
+  'source.sync': '同步资料', 'source.failed': '同步失败', 'source.disconnect': '断开数据源',
+  'mcp.create': '创建 MCP 服务', 'mcp.stop': '停用 MCP 服务', 'mcp.issue': '签发 MCP 令牌',
+  'mcp.revoke': '撤销 MCP 令牌', 'mcp.call': '调用 MCP 工具',
   'tenant.create': '创建企业', 'session.login': '账号登录', 'session.logout': '退出登录',
   'invite.create': '邀请企业成员', 'invite.revoke': '撤销邀请', 'invite.accept': '加入企业',
   'user.enable': '启用成员', 'user.disable': '停用成员',
@@ -25,12 +35,17 @@ const operations = {
 };
 
 const terms = {
-  ...roleNames, all: '全部', none: '禁止访问', inherit: '跟随角色', read: '只读', write: '读写',
+  ...roleNames, run: '运行', allow: '允许运行', deny: '禁止运行', all: '全部', none: '禁止访问', inherit: '跟随角色', read: '只读', write: '读写',
   download: '下载', new: '未加入', pending: '待审批', invited: '已邀请', active: '已加入',
   left: '已退出', rejected: '已结束', search: '检索片段', original: '读取原文',
 };
 
 const requests = {
+  'POST /api/resources/:id/runs': '运行 Agent', 'GET /api/resources/:id/runs': '查看运行记录',
+  'PUT /api/spaces/:spaceId/agent-policy': '修改 Agent 运行策略',
+  'GET /api/spaces/:spaceId/agent-activity': '查看空间运行情况',
+  'POST /api/spaces/:spaceId/agent-activity/:runId/stop': '停止空间任务',
+  'POST /api/resources/:id/deployment': '部署应用', 'POST /api/resources/:id/app-query': '查询应用',
   'GET /api/resources': '查询资源目录', 'GET /api/resources/:id': '查看资源',
   'GET /api/resources/:id/download': '下载资源', 'POST /api/resources/:id/exports': '提交导出',
   'GET /api/exports/:id/download': '下载导出文件', 'PUT /api/resources/:id': '修改资源',

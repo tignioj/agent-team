@@ -1,4 +1,5 @@
 import { db, fail, digest, requiredText } from './core.js';
+import { getDocument } from './document-access.js';
 
 export function context(input) {
   return {
@@ -9,7 +10,7 @@ export function context(input) {
 
 export function activeMember(user, path) {
   return db.prepare(`
-    SELECT m.role FROM members m
+    SELECT m.role, m.agent_access FROM members m
     JOIN users u ON u.tenant_id = m.tenant_id AND u.id = m.user_id AND u.active = 1
     WHERE m.tenant_id = ? AND m.user_id = ? AND m.space_id = ?
       AND (? IS NULL OR EXISTS (
@@ -22,14 +23,17 @@ export function activeMember(user, path) {
 
 // Resolve a single path and a single publication before searching or fetching any content.
 // Space-specific grants take precedence over global ones, then role-specific over all roles.
-export function visibleResources(user, path, resourceId = null, query = '') {
+export function visibleResources(user, path, resourceId = null, query = '', kind = null) {
   const member = activeMember(user, path);
   if (!member) return null;
 
   const rows = db.prepare(`
     SELECT r.id, coalesce(v.name, r.name) AS name, r.kind, r.space_id, s.name AS space_name,
+      EXISTS (SELECT 1 FROM artifact_inputs a WHERE a.tenant_id=r.tenant_id AND a.output_id=r.id) AS derived,
       v.version, v.created_at AS updated_at, g.id AS grant_id,
-      g.access AS grant_access, g.can_download AS grant_download,
+      g.access AS grant_access, g.can_download AS grant_download, g.can_run AS grant_run,
+      acl.can_run AS local_run, coalesce(limits.enabled, 1) AS agent_enabled,
+      coalesce(limits.lock_config, 0) AS agent_locked,
       acl.access AS local_access, acl.can_download AS local_download,
       g.can_search AS grant_search, g.can_read AS grant_read,
       acl.can_search AS local_search, acl.can_read AS local_read,
@@ -40,6 +44,7 @@ export function visibleResources(user, path, resourceId = null, query = '') {
       ) AS pending_count
     FROM resources r
     JOIN spaces s ON s.id = r.space_id
+    LEFT JOIN agent_limits limits ON limits.resource_id=r.id AND limits.tenant_id=r.tenant_id
     LEFT JOIN resource_acl acl ON acl.resource_id = r.id AND acl.user_id = $user AND acl.space_id = $space
     LEFT JOIN grants g ON g.id = (
       SELECT candidate.id FROM grants candidate
@@ -52,7 +57,7 @@ export function visibleResources(user, path, resourceId = null, query = '') {
     )
     JOIN resource_versions v ON v.tenant_id = r.tenant_id AND v.resource_id = r.id
       AND v.version = coalesce(g.resource_version, r.version)
-    WHERE r.tenant_id = $tenant AND r.deleted_at IS NULL AND ($resource IS NULL OR r.id = $resource)
+    WHERE r.tenant_id = $tenant AND ($kind IS NULL OR r.kind=$kind) AND r.deleted_at IS NULL AND ($resource IS NULL OR r.id = $resource)
       AND ($role = 'owner' OR coalesce(acl.access, 'inherit') <> 'none')
       AND (($hub IS NULL AND r.space_id = $space) OR
         (g.id IS NOT NULL AND EXISTS (
@@ -63,10 +68,13 @@ export function visibleResources(user, path, resourceId = null, query = '') {
     ORDER BY v.created_at DESC, r.rowid DESC
   `).all({
     tenant: user.tenant_id, user: user.id, role: member.role,
-    space: path.space_id, hub: path.shared_id, resource: resourceId, q: query,
+    space: path.space_id, hub: path.shared_id, resource: resourceId, q: query, kind,
   });
 
+  const cache = new Map();
   return rows.map(row => {
+    const inputs = row.derived ? inspectInputs(user, path, row.id, cache, !!resourceId) : null;
+    if (row.derived && !inputs) return null;
     const custom = member.role !== 'owner' && row.local_access && row.local_access !== 'inherit';
     const localWrite = custom ? row.local_access === 'write' : member.role !== 'viewer';
     const localDownload = custom ? Boolean(row.local_download) : member.role !== 'viewer';
@@ -79,13 +87,59 @@ export function visibleResources(user, path, resourceId = null, query = '') {
     const can_search = (!custom || !!row.local_search) && (!path.shared_id || !!row.grant_search);
     const can_read = (!custom || !!row.local_read) && (!path.shared_id || !!row.grant_read);
     const can_review = !path.shared_id && can_write && ['owner', 'admin'].includes(member.role);
+    const runByRole = member.role !== 'viewer' || member.agent_access === 'allow';
+    const can_run = row.kind === 'agent' && !!row.agent_enabled && (member.role === 'owner' || member.agent_access !== 'deny')
+      && (custom ? !!row.local_run : runByRole) && (!path.shared_id || !!row.grant_run);
     return {
       id: row.id, name: row.name, kind: row.kind, space_id: row.space_id, space_name: row.space_name,
-      version: row.version, updated_at: row.updated_at, can_write, can_download, can_review, can_search, can_read,
-      can_manage: !path.shared_id && member.role === 'owner',
+      version: row.version, updated_at: row.updated_at, can_write, can_review, can_search, can_read,
+      can_download: can_download && (inputs?.download ?? true),
+      ...(inputs?.references && { references: inputs.references }),
+      can_configure: row.kind === 'agent' && !path.shared_id && can_write && member.role !== 'viewer'
+        && (member.role === 'owner' || !row.agent_locked),
+      can_run, can_manage: !path.shared_id && member.role === 'owner',
       pending_count: path.shared_id || can_review ? row.pending_count : 0, grant_id: row.grant_id,
     };
-  });
+  }).filter(Boolean);
+}
+
+// A local copy of a shared report must retain its original hub. A downstream
+// publication may never join authorizations from two different hubs.
+function inspectInputs(user, path, resourceId, cache, includeReferences) {
+  const inputs = db.prepare('SELECT * FROM artifact_inputs WHERE tenant_id=? AND output_id=?')
+    .all(user.tenant_id, resourceId);
+  let download = true;
+  const documents = new Map();
+  for (const input of inputs) {
+    if (path.shared_id && input.shared_id && path.shared_id !== input.shared_id) return false;
+    const source = { space_id: path.space_id, shared_id: path.shared_id ?? input.shared_id };
+    const key = source.shared_id + '/' + input.kb_id;
+    if (!cache.has(key)) cache.set(key, visibleResources(user, source, input.kb_id, '', 'kb')?.[0]);
+    const kb = cache.get(key);
+    if (!kb?.can_search || (input.mode === 'read' && !kb.can_read) ||
+        (source.shared_id && kb.version !== input.kb_version)) return false;
+    try {
+      const doc = getDocument({ tenant: user.tenant_id, resource: kb.id,
+        version: input.kb_version, shared: Number(!!source.shared_id) }, input.document_id);
+      if (doc.revision !== input.revision) return false;
+      if (!kb.can_download) download = false;
+      if (includeReferences) documents.set(doc.id, {
+        name: doc.name, version: input.kb_version, revision: doc.revision,
+        can_read: kb.can_read, shared_id: source.shared_id,
+      });
+    } catch (error) {
+      if (error.status === 404 || error.status === 403) return false;
+      throw error;
+    }
+  }
+  const references = includeReferences ? db.prepare(`SELECT kb_id, document_id, offset, length
+    FROM artifact_citations WHERE tenant_id=? AND output_id=? ORDER BY ordinal`)
+    .all(user.tenant_id, resourceId).map(row => ({ ...row, ...documents.get(row.document_id) })) : undefined;
+  return { download, references };
+}
+
+export function requireInputs(user, path, resourceId) {
+  if (!inspectInputs(user, path, resourceId, new Map(), false)) fail(403, '产物来源已不可访问');
 }
 
 export function requireResource(user, path, resourceId) {

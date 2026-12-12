@@ -3,6 +3,9 @@ import { db, fail, initialize, route } from './core.js';
 import registerAccounts from './accounts.js';
 import registerSpaces from './spaces.js';
 import registerResources from './resources.js';
+import registerAgents from './agents.js';
+import registerApps from './apps.js';
+import registerConnectors from './connectors.js';
 import registerKnowledge from './knowledge.js';
 
 function auditHistory(req) {
@@ -93,6 +96,9 @@ export function createApp() {
   registerSpaces(app);
   registerResources(app);
   registerKnowledge(app);
+  registerAgents(app);
+  registerApps(app);
+  registerConnectors(app);
   app.get('/api/audit', route(auditHistory));
   app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在' }));
   app.use((error, req, res, next) => {

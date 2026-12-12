@@ -1,0 +1,85 @@
+import React, { useMemo, useState } from 'react';
+import { Code2, Eye } from 'lucide-react';
+import { lexer } from 'marked';
+import './report.css';
+
+function citations(text) {
+  return text.split(/(\[[1-9]\d{0,2}\])/g).map((part, index) =>
+    index % 2 ? <span key={index} className="report-cite">{part}</span> : part);
+}
+
+// Only construct known React elements. Never pass through HTML, URLs, attributes
+// or the parser's HTML output from an uploaded document or model response.
+function render(tokens, depth = 0) {
+  if (depth > 20) return tokens.map(token => token.raw).join('');
+  const children = token => render(token.tokens, depth + 1);
+  return tokens.map((token, index) => {
+    switch (token.type) {
+      case 'space': case 'def': return null;
+      case 'hr': return <hr key={index} />;
+      case 'br': return <br key={index} />;
+      case 'text': return token.tokens ? children(token) : citations(token.text);
+      case 'paragraph': return <p key={index}>{children(token)}</p>;
+      case 'heading': {
+        const Heading = ['h2', 'h3', 'h4', 'h5', 'h6', 'h6'][token.depth - 1];
+        return <Heading key={index}>{children(token)}</Heading>;
+      }
+      case 'strong': return <strong key={index}>{children(token)}</strong>;
+      case 'em': return <em key={index}>{children(token)}</em>;
+      case 'del': return <del key={index}>{children(token)}</del>;
+      case 'blockquote': return <blockquote key={index}>{children(token)}</blockquote>;
+      case 'code': return <pre key={index}><code>{token.text}</code></pre>;
+      case 'codespan': return <code key={index}>{token.text}</code>;
+      case 'html': return token.block ? <pre key={index}>{token.raw}</pre> : token.raw;
+      case 'link': return <span key={index} className="report-link">{children(token)}</span>;
+      case 'image': return <span key={index} className="muted">〔{token.text || '图片'}〕</span>;
+      case 'checkbox': return <input key={index} type="checkbox" disabled
+        checked={token.checked} aria-label={token.checked ? '已完成' : '未完成'} />;
+      case 'list': {
+        const List = token.ordered ? 'ol' : 'ul';
+        return <List key={index} start={token.ordered ? token.start : undefined}>
+          {token.items.map((item, i) => <li key={i} className={item.task ? 'report-task' : undefined}>
+            {children(item)}
+          </li>)}
+        </List>;
+      }
+      case 'table': {
+        const cells = (row, Cell) => row.map((cell, i) =>
+          <Cell key={i} style={{ textAlign: cell.align }}>{children(cell)}</Cell>);
+        return <div key={index} className="report-table" tabIndex={0} role="region" aria-label="报告表格">
+          <table>
+            <thead><tr>{cells(token.header, 'th')}</tr></thead>
+            <tbody>{token.rows.map((row, i) => <tr key={i}>{cells(row, 'td')}</tr>)}</tbody>
+          </table>
+        </div>;
+      }
+      default: return token.text ?? token.raw;
+    }
+  });
+}
+
+function preview(content) {
+  // GFM can expand sparse rows to the full width of a very wide header.
+  const lines = content.split(/\r\n?|\n/);
+  const widthLimit = Math.min(128, 20000 / lines.length);
+  if (lines.length > 4000 || lines.some(line => line.split('|').length > widthLimit)) return null;
+  try {
+    return render(lexer(content, { gfm: true, breaks: true }));
+  } catch {
+    return null;
+  }
+}
+
+export default function Report({ content = '' }) {
+  const [source, setSource] = useState(false);
+  const rendered = useMemo(() => preview(content), [content]);
+  return <section className="report">
+    {rendered ? <div className="report-mode" role="group" aria-label="显示方式">
+      <button type="button" aria-pressed={!source} onClick={() => setSource(false)}><Eye size={15} />预览</button>
+      <button type="button" aria-pressed={source} onClick={() => setSource(true)}><Code2 size={15} />源码</button>
+    </div> : <p className="muted small-text">内容较复杂，已切换为源码。</p>}
+    {!content.trim() ? <p className="muted">空内容</p> : source || !rendered
+      ? <pre className="report-source">{content}</pre>
+      : <article className="report-doc">{rendered}</article>}
+  </section>;
+}

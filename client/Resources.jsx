@@ -6,6 +6,9 @@ import {
 import { api, Confirm, Empty, Form, formatTime, Modal, PageHeader } from './ui.jsx';
 import Permissions from './Permissions.jsx';
 import Knowledge from './Knowledge.jsx';
+import Report from './Report.jsx';
+import AgentConsole, { AgentFields, Citations } from './Agents.jsx';
+import Apps, { Deployments } from './Apps.jsx';
 
 const kinds = {
   kb: ['知识库', BookOpen], agent: ['Agent', Bot],
@@ -17,13 +20,20 @@ function ResourceIcon({ kind }) {
   return <span className={'resource-icon ' + kind}><Icon size={19} /></span>;
 }
 
-function Editor({ resource, createKb, context, onClose, onSave }) {
-  const [kind, setKind] = useState(resource?.kind || 'kb');
+function Editor({ resource, createKb, createAgent, context, onClose, onSave }) {
+  const [kind, setKind] = useState(resource?.kind || (createAgent ? 'agent' : 'kb'));
   const kb = kind === 'kb';
   const shared = !!context.shared_id;
-  const title = !resource ? (createKb ? '新建知识库' : '新建资源')
-    : kb ? (shared ? '修订知识库简介' : '编辑知识库') : shared ? '提交修订' : '编辑资源';
+  const agent = kind === 'agent';
+  const configure = agent && !shared && (!resource || resource.can_configure);
+  const title = !resource ? (createKb ? '新建知识库' : createAgent ? '新建 Agent' : '新建资源')
+    : kb ? (shared ? '修订知识库简介' : '编辑知识库') : shared ? '提交修订' : agent ? '编辑 Agent' : '编辑资源';
   async function save(values) {
+    if (configure) {
+      if (!values.agent) throw new Error('请等待配置加载完成');
+      values.agent = JSON.parse(values.agent);
+      if (!values.agent.sources.length) throw new Error('请至少绑定一个有检索权限的知识库');
+    }
     const result = await api(resource ? '/resources/' + resource.id : '/resources', {
       method: resource ? 'PUT' : 'POST',
       body: { ...values, ...context, version: resource?.version, kind: resource ? undefined : kind },
@@ -32,21 +42,23 @@ function Editor({ resource, createKb, context, onClose, onSave }) {
   }
   const editingName = kb && !shared && (createKb || !!resource);
   return <Modal title={title} wide={!createKb} onClose={onClose}>
-    <Form onSave={save} submitLabel={!resource ? (kb ? '创建知识库' : '创建资源') : shared ? '提交审核' : '保存新版本'} onCancel={onClose}>
+    <Form onSave={save} submitLabel={!resource ? (kb ? '创建知识库' : agent ? '创建 Agent' : '创建资源') : shared ? '提交审核' : '保存新版本'} onCancel={onClose}>
       {editingName ? <>
         <label className="field">知识库名称<input name="name" autoFocus maxLength="80" defaultValue={resource?.name}
           placeholder="例如，产品使用手册" required /></label>
         {resource && <p className="muted small-text">名称和简介随版本保存。更新共享版本后，其他空间才能看到改动。</p>}
-      </> : !resource ? <div className="form-grid">
+      </> : !resource ? <div className={createAgent ? undefined : 'form-grid'}>
         <label className="field">资源名称<input name="name" autoFocus maxLength="80" placeholder="输入名称" required /></label>
-        <label className="field">资源类型<select value={kind} onChange={e => setKind(e.target.value)}>
+        {!createAgent && <label className="field">资源类型<select value={kind} onChange={e => setKind(e.target.value)}>
           {Object.entries(kinds).map(([kind, [name]]) => <option key={kind} value={kind}>{name}</option>)}
-        </select></label>
+        </select></label>}
       </div> : <p className="muted">{resource.name} · 基于 v{resource.version}{shared && '，由来源空间审核后生效'}</p>}
-      <label className="field">{kb ? '知识库简介（可选）' : '资源内容'}
-        <textarea name="content" rows={kb ? 5 : 10} maxLength="65536"
+      <label className="field">{kb ? '知识库简介（可选）' : agent ? '公开简介' : '资源内容'}
+        <textarea key={kind} name="content" rows={kb ? 5 : agent ? 2 : 10} maxLength="65536"
           autoFocus={!!resource && !editingName} defaultValue={resource?.content}
-          placeholder={kb ? '介绍资料范围和使用场景' : '输入文本内容或配置说明'} /></label>
+          placeholder={kb ? '介绍资料范围和使用场景' : agent ? '说明适用场景，请勿填写密钥' : kind === 'app' ? '输入可供检索、分组和统计的文本资料' : '输入文本或 Markdown'} /></label>
+      {configure && <AgentFields {...{ context, resource }} />}
+      {agent && !configure && <p className="muted small-text">当前只能更改简介，原有执行配置将保留。</p>}
       {kb && <p className="muted small-text">简介对有权访问知识库的成员可见。{!resource && '创建后可上传 TXT 或 Markdown 文档。'}</p>}
     </Form>
   </Modal>;
@@ -80,15 +92,15 @@ function Exports({ resource, context, notify }) {
     return () => clearTimeout(timer);
   }, [job, notify]);
   const query = new URLSearchParams({ ...context, version: resource.version });
-  const kb = resource.kind === 'kb';
+  const description = ['kb', 'agent'].includes(resource.kind);
   return <div className="row">
     <a className="btn small" download href={'/api/resources/' + resource.id + '/download?' + query}>
-      <Download />{kb ? '下载简介' : '下载'}</a>
+      <Download />{description ? '下载简介' : '下载'}</a>
     {job?.status === 'ready'
       ? <a className="btn small" download href={'/api/exports/' + job.id + '/download'}>
-        <FileDown />{kb ? '获取导出的简介' : '获取导出文件'}</a>
+        <FileDown />{description ? '获取导出的简介' : '获取导出文件'}</a>
       : <button className="btn small" disabled={busy || job?.status === 'queued'} onClick={create}>
-        <FileDown />{job?.status === 'queued' ? '导出中…' : kb ? '导出简介' : '后台导出'}</button>}
+        <FileDown />{job?.status === 'queued' ? '导出中…' : description ? '导出简介' : '后台导出'}</button>}
   </div>;
 }
 
@@ -134,7 +146,7 @@ function Drafts({ resource, reload, notify }) {
   </div>;
 }
 
-function Detail({ selection, context, data, hubs, notify, back, openHubs }) {
+function Detail({ selection, context, data, hubs, notify, back, openHubs, space, openArtifact }) {
   const [tab, setTab] = useState(selection.tab);
   const [revision, setRevision] = useState(0);
   const [version, setVersion] = useState('');
@@ -174,7 +186,7 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs }) {
     setVersion(next);
   }
 
-  const tabs = { content: kb ? '知识库' : '资源内容' };
+  const tabs = { content: kb ? '知识库' : resource?.kind === 'agent' ? '运行 Agent' : resource?.kind === 'app' ? '应用与部署' : '资源内容' };
   if (resource?.can_review || resource?.drafts.length) tabs.drafts = '待审核修订';
   if (resource?.can_manage) tabs.permissions = '授权管理';
   const current = Object.hasOwn(tabs, tab) ? tab : 'content';
@@ -186,7 +198,7 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs }) {
       <PageHeader title={<span className="row"><ResourceIcon kind={resource.kind} />{resource.name}</span>}
         description={[resource.space_name, kinds[resource.kind][0], 'v' + resource.version].join(' · ')}>
         {resource.can_write && <button className={kb ? 'btn' : 'btn primary'} onClick={() => setEdit(resource)}>
-          <Pencil />{kb ? (context.shared_id ? '修订简介' : '编辑知识库') : context.shared_id ? '提交修订' : '编辑资源'}</button>}
+          <Pencil />{kb ? (context.shared_id ? '修订简介' : '编辑知识库') : context.shared_id ? '提交修订' : resource.kind === 'agent' ? '编辑 Agent' : '编辑资源'}</button>}
         {kb && resource.can_manage && !version && <button className="icon-btn red-text" title="删除知识库"
           aria-label="删除知识库" onClick={() => setDeleting(resource)}><Trash2 size={17} /></button>}
       </PageHeader>
@@ -210,13 +222,18 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs }) {
             <span>简介</span><ChevronDown size={14} />
             {!expanded && <span className="muted">{resource.content.slice(0, 140)}</span>}
           </button>}
-          {resource.can_download && !version && (!kb || !!resource.content) &&
+          {resource.can_download && !version && (!(kb || resource.kind === 'agent') || !!resource.content) &&
             <Exports key={resource.version} resource={resource} context={context} notify={notify} />}
         </div>
         {kb ? <>
           {expanded && !!resource.content && <pre className="resource-content kb-description">{resource.content}</pre>}
           <Knowledge {...{ resource, context, reload, notify }} />
-        </> : <pre className="resource-content">{resource.content || '空内容'}</pre>}
+        </> : resource.kind === 'agent'
+          ? <AgentConsole key={resource.id + ':' + resource.version} {...{ resource, context, space, openArtifact }} history={!!version} />
+          : resource.kind === 'app'
+            ? <Apps key={resource.id + ':' + resource.version} {...{ resource, context, notify }} />
+            : <Report content={resource.content} />}
+        {resource.references && <Citations references={resource.references} spaceId={context.space_id} />}
       </div>}
       {current === 'permissions' && <Permissions {...{ resource, data, hubs, reload, notify, openHubs }} />}
       {current === 'drafts' && <Drafts {...{ resource, reload, notify }} />}
@@ -267,13 +284,16 @@ export default function Resources({ data, space, sharedId, setSharedId, openHubs
     return () => { active = false; clearTimeout(timer); };
   }, [path, data, selection, search]);
 
-  if (selection) return <Detail {...{ selection, context, data, hubs, notify, openHubs }}
+  if (selection) return <Detail key={selection.id} {...{ selection, data, hubs, notify, openHubs, space }}
+    context={selection.local ? { space_id: space.id } : context}
+    openArtifact={id => setSelection({ id, tab: 'content', local: true })}
     back={() => { setRows(null); setSelection(null); }} />;
   const filtered = rows?.filter(item => !kind || item.kind === kind);
   return <>
     <PageHeader title="资源库" description={sharedId ? '查看当前空间有权访问的共享版本。' : '管理本空间的知识库、Agent 和产物。'}>
       {canCreate && <>
         <button className="btn" onClick={() => setCreating('resource')}><Plus />新建资源</button>
+        <button className="btn" onClick={() => setCreating('agent')}><Bot />新建 Agent</button>
         <button className="btn primary" onClick={() => setCreating('kb')}><BookOpen />新建知识库</button>
       </>}
     </PageHeader>
@@ -305,7 +325,8 @@ export default function Resources({ data, space, sharedId, setSharedId, openHubs
             </td>
             <td>{kinds[item.kind][0]}</td>{sharedId && <td>{item.space_name}</td>}
             <td className="muted">v{item.version}</td>
-            <td><span className={item.can_write ? 'badge green' : 'badge'}>{item.can_write ? (sharedId ? '可提交修订' : '可读写') : '只读'}</span></td>
+            <td><span className={item.can_write ? 'badge green' : 'badge'}>{item.can_write ? (sharedId ? '可提交修订' : '可读写') : '只读'}</span>
+              {item.can_run && <span className="badge green">运行授权</span>}</td>
             <td className="muted">{formatTime(item.updated_at)}</td>
             <td><div className="row">
               {item.can_manage && <button className="btn small ghost" onClick={() => setSelection({ id: item.id, tab: 'permissions' })}><Share2 />授权</button>}
@@ -316,10 +337,11 @@ export default function Resources({ data, space, sharedId, setSharedId, openHubs
         : <Empty icon={search || kind ? Search : FolderOpen} title={search || kind ? '未找到匹配资源' : sharedId ? '暂无可访问的共享资源' : '暂无资源'}
           description={search || kind ? '试试其他关键词或资源类型。' : canCreate ? '新建第一项资源，再为团队成员设置权限。' : '获得资源授权后即可在此查看。'} />)}
     </div>
-    {creating && canCreate && <Editor createKb={creating === 'kb'} context={context} onClose={() => setCreating(false)} onSave={(result, type) => {
+    {!sharedId && space.role === 'owner' && <Deployments space={space} notify={notify} />}
+    {creating && canCreate && <Editor createAgent={creating === 'agent'} createKb={creating === 'kb'} context={context} onClose={() => setCreating(false)} onSave={(result, type) => {
       setCreating(false);
       setSelection({ id: result.id, tab: 'content' });
-      notify(type === 'kb' ? '已创建知识库' : '已创建资源');
+      notify(type === 'kb' ? '已创建知识库' : type === 'agent' ? '已创建 Agent' : '已创建资源');
     }} />}
   </>;
 }

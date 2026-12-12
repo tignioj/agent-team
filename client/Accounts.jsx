@@ -1,12 +1,36 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, FileText, FolderOpen, Share2, UserPlus, UsersRound } from 'lucide-react';
+import { Building2, Check, Copy, FileText, FolderOpen, Share2, UserPlus, UsersRound } from 'lucide-react';
 import { api, Avatar, Confirm, Form, formatTime, Logo, Modal, PageHeader } from './ui.jsx';
+
+function OidcButton({ token, link, primary, onError }) {
+  const [busy, setBusy] = useState(false);
+  async function start() {
+    setBusy(true);
+    try {
+      const { url } = await api('/oidc/start', { method: 'POST', body: { token, link } });
+      location.assign(url);
+    } catch (err) {
+      setBusy(false);
+      onError(err.message);
+    }
+  }
+  return <button type="button" className={primary ? 'btn primary' : 'btn'} disabled={busy} onClick={start}>
+    <Building2 />{busy ? '正在跳转…' : link ? '绑定企业账号' : token ? '使用企业单点登录加入' : '企业单点登录'}
+  </button>;
+}
 
 export function SignIn({ token, onLogin }) {
   const [mode, setMode] = useState(token ? 'join' : 'login');
   const [invite, setInvite] = useState(null);
-  const [error, setError] = useState('');
+  const [oidc, setOidc] = useState(null);
+  const [error, setError] = useState(() => location.hash === '#oidc=failed'
+    ? '单点登录未完成。请核对企业账号和邮箱。首次加入请重新打开邀请链接，已有本地账号请登录后在「企业成员」绑定。' : '');
   useEffect(() => {
+    if (location.hash === '#oidc=failed') history.replaceState(null, '', location.pathname);
+    api('/oidc').then(setOidc).catch(err => {
+      setError(err.message);
+      setOidc({ local: true });
+    });
     if (token) api('/invitations/inspect', { method: 'POST', body: { token } })
       .then(setInvite).catch(err => setError(err.message));
   }, [token]);
@@ -35,8 +59,8 @@ export function SignIn({ token, onLogin }) {
         <p className="muted">{login ? '使用企业成员账号进入工作空间' : joining
           ? invite && '你受邀加入「' + invite.tenant_name + '」'
           : '创建后，你将成为企业管理员，可邀请团队成员。'}</p>
-        {error && <p className="error">{error}</p>}
-        {(!joining || invite) && <Form key={mode} onSave={submit} submitLabel={login ? '登录' : title}>
+        {error && <p role="alert" className="error">{error}</p>}
+        {oidc?.local && (!joining || invite) && <Form key={mode} onSave={submit} submitLabel={login ? '登录' : title}>
           {mode === 'register' && <label className="field">企业名称<input autoFocus name="tenant" maxLength="80" required /></label>}
           {!login && <label className="field">姓名<input name="name" autoComplete="name" maxLength="40" required /></label>}
           <label className="field">邮箱<input name="email" type="email" autoFocus={login} autoComplete="username"
@@ -44,18 +68,22 @@ export function SignIn({ token, onLogin }) {
           <label className="field">密码<input name="password" type="password" required minLength={login ? 1 : 10}
             maxLength="256" autoComplete={login ? 'current-password' : 'new-password'} placeholder={login ? '输入密码' : '至少 10 个字符'} /></label>
         </Form>}
-        <div className="auth-switch">{login ? '首次使用同域？' : '已有账号？'}
+        {oidc?.enabled && (login || invite?.oidc) && <div className="modal-actions">
+          <OidcButton token={token} primary={!oidc.local} onError={setError} />
+        </div>}
+        {oidc && !oidc.local && invite && !invite.oidc && <p className="error">该企业不支持本次单点登录，请联系管理员。</p>}
+        {(oidc?.local || joining) && <div className="auth-switch">{login ? '首次使用同域？' : '已有账号？'}
           <button className="text-btn" onClick={() => {
             if (joining) location.replace(location.pathname);
             else setMode(login ? 'register' : 'login');
           }}>{login ? '创建企业' : '返回登录'}</button>
-        </div>
+        </div>}
       </div>
     </section>
   </main>;
 }
 
-function InviteForm({ onClose, refresh }) {
+function InviteForm({ onClose, refresh, oidc }) {
   const [link, setLink] = useState('');
   const [copied, setCopied] = useState(false);
   async function create(body) {
@@ -66,6 +94,7 @@ function InviteForm({ onClose, refresh }) {
   return <Modal title={link ? '邀请链接已生成' : '邀请企业成员'} onClose={onClose}>
     {link ? <div className="stack">
       <p>请将链接发送给受邀人。链接仅在此处展示一次，7 天内有效，注册后失效。</p>
+      {oidc && <p className="muted">受邀人可打开链接，使用邮箱与邀请一致的企业账号单点登录。</p>}
       <textarea readOnly value={link} aria-label="邀请链接" onFocus={event => event.target.select()} rows="3" />
       <div className="row">
         <button className="btn primary" onClick={async () => {
@@ -105,6 +134,13 @@ export function UsersPage({ data, refresh, notify }) {
       {!!user.is_admin && <button className="btn primary" onClick={() => setInvite(true)}><UserPlus />邀请成员</button>}
     </PageHeader>
     <div className="stack">
+      {data.oidc && <div className="panel list-item row between">
+        <div><strong>我的企业单点登录</strong><div className="muted small-text">
+          {data.oidc.linked ? '已绑定 ' + user.email : '请使用已验证邮箱为 ' + user.email + ' 的企业账号。'}
+        </div></div>
+        {data.oidc.linked ? <span className="badge green">已绑定</span>
+          : <OidcButton link onError={message => notify(message, 'error')} />}
+      </div>}
       {invites.length > 0 && <div className="panel">
         <h3 className="panel-title">待接受的邀请</h3>
         {invites.map(item => <div className="list-item row between" key={item.id}>
@@ -132,8 +168,9 @@ export function UsersPage({ data, refresh, notify }) {
             <button className="btn ghost small" onClick={() => changeStatus(member)}>{member.active ? '停用' : '启用'}</button>}</td>
         </tr>)}</tbody>
       </table></div>
+      {!!user.is_admin && <small className="muted">企业 ID　{data.tenant.id}</small>}
     </div>
-    {invite && <InviteForm onClose={() => setInvite(false)} refresh={refresh} />}
+    {invite && <InviteForm onClose={() => setInvite(false)} refresh={refresh} oidc={data.oidc} />}
     {confirm && <Confirm {...confirm} onClose={() => setConfirm(null)} />}
   </>;
 }

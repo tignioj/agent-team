@@ -1,0 +1,18 @@
+.agent-activity .error { margin: 14px; }
+.activity-totals {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.5fr);
+  align-items: center; gap: 16px; padding: 14px 20px; color: var(--muted);
+  background: #f8faf9; border-bottom: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere;
+}
+.activity-totals strong { font-size: 18px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.activity-title { padding: 14px 20px 0; font-size: 13px; flex-wrap: wrap; }
+.activity-empty { padding: 8px 20px 16px; font-size: 13px; }
+.activity-row > div { flex: 1; min-width: 0; }
+.activity-row .row { gap: 6px; flex-wrap: wrap; }
+.activity-row p { margin-top: 5px; }
+@media (max-width: 680px) {
+  .activity-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; padding: 12px 14px; }
+  .activity-totals p { grid-column: 1 / -1; }
+  .activity-totals strong { font-size: 16px; }
+  .activity-title, .activity-empty { padding-inline: 14px; }
+}

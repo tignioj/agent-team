@@ -29,6 +29,18 @@ CREATE TABLE IF NOT EXISTS members (
 CREATE UNIQUE INDEX IF NOT EXISTS one_owner ON members(space_id) WHERE role = 'owner';
 CREATE INDEX IF NOT EXISTS memberships_by_user ON members(tenant_id, user_id);
 
+-- Membership and its ACLs are deleted on exit. Keep the owner-only decision
+-- separate so an administrator cannot erase restrictions by re-adding a user.
+CREATE TABLE IF NOT EXISTS owner_rejoins (
+  tenant_id TEXT NOT NULL,
+  space_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  agent_denied INTEGER NOT NULL CHECK (agent_denied IN (0, 1)),
+  PRIMARY KEY (tenant_id, space_id, user_id),
+  FOREIGN KEY (tenant_id, space_id) REFERENCES spaces(tenant_id, id),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES users(tenant_id, id)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS hubs (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL REFERENCES tenants(id),

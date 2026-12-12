@@ -6,6 +6,7 @@ const permissions = { inherit: '跟随角色', none: '禁止访问', read: '只�
 
 function actionValues(resource, access, values) {
   const actions = { can_download: values.download === 'on' };
+  if (resource.kind === 'agent') actions.can_run = values.run === 'on';
   if (resource.kind === 'kb' && ['read', 'write'].includes(access)) {
     actions.can_search = values.search === 'on';
     actions.can_read = values.read === 'on';
@@ -16,6 +17,10 @@ function actionValues(resource, access, values) {
 function ActionFields({ resource, item }) {
   const kb = resource.kind === 'kb';
   return <div className="resource-actions">
+    {resource.kind === 'agent' && <>
+      <label className="row"><input type="checkbox" name="run" defaultChecked={!!item?.can_run} />允许运行 Agent</label>
+      <p className="muted small-text">运行仍需具备所用知识库权限。下载与修订只涉及公开简介。</p>
+    </>}
     {kb && <>
       <label className="row"><input type="checkbox" name="search" defaultChecked={!!(item?.can_search ?? true)} />检索片段</label>
       <label className="row"><input type="checkbox" name="read" defaultChecked={!!(item?.can_read ?? true)} />读取文档原文</label>
@@ -34,6 +39,7 @@ function permissionLabel(resource, item) {
     if (item.can_read) labels.push('读取原文');
     if (!item.can_search && !item.can_read && !item.can_download) labels.push('无文档读取权限');
   }
+  if (resource.kind === 'agent' && item.can_run) labels.push('运行');
   if (item.can_download) labels.push('下载');
   return labels.join('、');
 }
@@ -93,7 +99,35 @@ function GrantForm({ item, resource, data, hubs, onClose, saved }) {
         <option value="read">只读</option><option value="write">可读写 · 提交修订供审核</option>
       </select></label>
       <ActionFields resource={resource} item={item} />
-      <p className="muted small-text">共享固定在所选版本。{resource.kind === 'kb' && '仅本空间可见的文档不会共享。'}匹配多条授权时，优先按具体空间、再按具体角色选择。访客不能提交修订。</p>
+      <p className="muted small-text">共享固定在所选版本。{resource.kind === 'kb' && '仅本空间可见的文档不会共享。'}
+        {resource.kind === 'agent' && '请在同一共享空间分别授权 Agent 所依赖的知识库版本。'}
+        {['file', 'app'].includes(resource.kind) && 'Agent 产物的访问和下载还需每份来源资料的对应授权。'}匹配多条授权时，优先按具体空间、再按具体角色选择。访客不能提交修订。</p>
+    </Form>
+  </Modal>;
+}
+
+const agentLimits = {
+  enabled: '允许运行', lock_config: '仅所有者可改能力配置',
+  allow_read: '允许读取原文上下文', allow_model: '允许调用模型',
+  allow_file: '允许生成静态报告', allow_app: '允许生成动态应用',
+};
+
+function LimitForm({ resource, onClose, saved }) {
+  const limits = resource.limits;
+  return <Modal title="设置 Agent 能力上限" onClose={onClose}>
+    <Form submitLabel="保存上限" onCancel={onClose} onSave={async values => {
+      const body = { version: limits.version, daily: Number(values.daily) };
+      for (const key in agentLimits) body[key] = values[key] === 'on';
+      await api('/resources/' + resource.id + '/agent-limits', { method: 'PUT', body });
+      saved('已更新全部版本的能力上限');
+    }}>
+      <p className="muted">对本地和已共享的所有版本即时生效。实际运行还需符合版本配置、空间策略与成员授权。</p>
+      <div className="agent-grid">{Object.entries(agentLimits).map(([key, label]) =>
+        <label key={key} className="row"><input type="checkbox" name={key} defaultChecked={limits[key]} />{label}</label>)}</div>
+      <label className="field">此 Agent 每日运行上限
+        <input type="number" min="1" max="10000" required name="daily" defaultValue={limits.daily} />
+      </label>
+      <p className="muted small-text">本地和共享运行合并计数。关闭某项必需的读取或模型能力后，依赖该能力的版本将无法运行。</p>
     </Form>
   </Modal>;
 }
@@ -109,6 +143,17 @@ export default function Permissions({ resource, data, hubs, reload, notify, open
   const props = { onClose, saved, resource, data, hubs, item: modal?.item };
 
   return <div className="stack">
+    {resource.limits && <div className="panel">
+      <div className="panel-title row between">
+        <h3 className="row"><ShieldCheck size={17} />Agent 能力上限</h3>
+        <button className="btn small" onClick={() => setModal({ type: 'limits' })}><Pencil />设置上限</button>
+      </div>
+      <div className="list-item row">
+        <span className={'badge ' + (resource.limits.enabled ? 'green' : 'orange')}>{resource.limits.enabled ? '已开放' : '已暂停'}</span>
+        <span>每日最多 {resource.limits.daily} 次</span>
+        <span className="muted">{resource.limits.lock_config ? '仅所有者可改配置' : '本空间有写权限的非访客可改配置'}</span>
+      </div>
+    </div>}
     <div className="panel">
       <div className="panel-title row between">
         <h3 className="row"><Share2 size={17} />共享授权</h3>
@@ -140,6 +185,7 @@ export default function Permissions({ resource, data, hubs, reload, notify, open
         </div>
       </div>) : <p className="list-item muted">空间目前只有所有者。添加成员后，可在这里调整单项资源的访问权限。</p>}
     </div>
+    {modal?.type === 'limits' && <LimitForm {...props} />}
     {modal?.type === 'member' && <MemberForm {...props} />}
     {modal?.type === 'grant' && hubs.length > 0 && <GrantForm {...props} />}
     {modal?.type === 'revoke' && <Confirm title="撤回共享授权" message={'撤回「' + modal.item.shared_name + '」中的这条授权后，系统会按其他有效授权重新判断成员权限。'}
