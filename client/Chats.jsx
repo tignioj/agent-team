@@ -1,12 +1,14 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Bot, MessageCircle, MessagesSquare, Pencil, Plus, Search, Send, Users } from 'lucide-react';
-import { api, Avatar, Empty, Form, formatTime, Modal, PageHeader, roleNames } from './ui.jsx';
+import { Bot, ListChecks, MessageCircle, MessagesSquare, Pencil, Plus, Search, Send, Users } from 'lucide-react';
+import { api, Avatar, Confirm, Empty, Form, formatTime, Modal, PageHeader, roleNames } from './ui.jsx';
 import Report from './Report.jsx';
+import { Citations } from './Citations.jsx';
+import ChatTasks from './ChatTasks.jsx';
 import { providerName } from './Sandbox.jsx';
 import './chats.css';
 
 // Refresh whole pages so that revoking access also removes previously visible replies.
-function useChatData(path, interval) {
+function useChatData(path, interval, externalRevision) {
   const [snapshot, setSnapshot] = useState({});
   const [revision, setRevision] = useState(0);
   useEffect(() => {
@@ -27,18 +29,20 @@ function useChatData(path, interval) {
         if (signal.aborted) return;
         const error = err.name === 'TimeoutError' ? '群聊加载超时' : err.message;
         // Keep unsent text through a network interruption. An access error clears the view.
-        setSnapshot(previous => err.status && err.status < 500 ? { error } : { ...previous, error });
+        setSnapshot(previous => err.status && err.status < 500 ? { error, status: err.status, path } : { ...previous, error });
       } finally {
         if (interval && !signal.aborted) timer = setTimeout(load, interval);
       }
     }
     load();
     if (interval) document.addEventListener('visibilitychange', load);
+    if (interval) window.addEventListener('focus', load);
     return () => {
       cancel();
       document.removeEventListener('visibilitychange', load);
+      window.removeEventListener('focus', load);
     };
-  }, [path, interval, revision]);
+  }, [path, interval, revision, externalRevision]);
   return { ...snapshot, refresh: () => setRevision(n => n + 1) };
 }
 
@@ -93,6 +97,15 @@ function ChatMembers({ room, path, refresh, edit, close }) {
   const [error, setError] = useState('');
   const [savingVersion, setSavingVersion] = useState(0);
   const saving = room.version < savingVersion;
+  const [successor, setSuccessor] = useState('');
+  const [candidate, setCandidate] = useState(null);
+  const target = room.members.find(m => m.id === candidate?.id && m.role !== 'viewer');
+  async function transfer(user_id) {
+    try {
+      await api(path + '/leader', { method: 'PUT', body: { version: room.version, user_id } });
+      setSuccessor(''); refresh();
+    } catch (err) { setError(err.message); }
+  }
   const agent = room.can_set_access && (room.agents.find(a => a.id === selected) ?? room.agents[0]);
   async function update(member, allowed) {
     setSavingVersion(room.version + 1);
@@ -109,6 +122,18 @@ function ChatMembers({ room, path, refresh, edit, close }) {
       <div className="row between"><h3>{room.name}</h3>
         {room.can_manage && <button className="btn small" disabled={saving} onClick={edit}><Pencil />编辑群聊</button>}
       </div>
+      {room.can_manage && <div className="row chat-guard">
+        <select aria-label="选择接任群主" value={successor} onChange={e => setSuccessor(e.target.value)}>
+          <option value="">选择接任群主</option>
+          {room.members.filter(m => m.id !== room.creator_id && m.role !== 'viewer').map(m =>
+            <option key={m.id} value={m.id}>{m.name}</option>)}
+        </select>
+        <button className="btn small" onClick={() => setCandidate({ id: successor, version: room.version })} disabled={!successor}>移交群主</button>
+      </div>}
+      {room.can_claim && <button className="btn small" onClick={() => setCandidate({ id: room.me, version: room.version })}>接任群主</button>}
+      {target && candidate.version === room.version && <Confirm title="确认群主交接" onClose={() => setCandidate(null)}
+        message={'「' + target.name + '」将负责管理本群成员和 Agent。群内调用限制仍由空间所有者管理。'}
+        onConfirm={() => transfer(target.id)} />}
       <section>
         <strong>群内 Agent · {room.agents.length}</strong>
         {room.agents.map(a => <div key={a.id} className="row chat-person">
@@ -130,7 +155,7 @@ function ChatMembers({ room, path, refresh, edit, close }) {
         <strong>群成员 · {room.members.length}</strong>
         {room.members.map(m => <div key={m.id} className="row chat-person">
           <Avatar name={m.name} />
-          <div>{m.name} <small className="muted">{roleNames[m.role]}</small><small className="muted">{m.email}</small></div>
+          <div>{m.name} <small className="muted">{roleNames[m.role]}{m.id === room.creator_id && ' · 群主'}</small><small className="muted">{m.email}</small></div>
           {agent && m.role !== 'owner' && <select disabled={saving} aria-label={m.name + ' 调用 ' + agent.name}
             value={agent.denied_ids.includes(m.id) ? 'deny' : 'inherit'}
             onChange={e => update(m, e.target.value === 'inherit')}>
@@ -142,7 +167,7 @@ function ChatMembers({ room, path, refresh, edit, close }) {
   </Modal>;
 }
 
-export function ChatMessage({ message, me }) {
+export function ChatMessage({ message, me, spaceId, quote, task }) {
   const agent = message.agent_id || message.restricted;
   const mine = !agent && message.user_id === me;
   return <div className={'chat-message' + (mine ? ' mine' : '')}>
@@ -153,16 +178,25 @@ export function ChatMessage({ message, me }) {
         {message.use_sandbox && <span>沙箱</span>}<time>{formatTime(message.created_at)}</time>
       </div>
       <div className="chat-bubble">
+        {message.quote && !message.restricted && <blockquote className="chat-quote">{message.quote.restricted ?
+          '原消息已不可见' : message.quote.name + ' · ' + message.quote.content}</blockquote>}
         {message.target_name && <strong className="chat-mention">@{message.target_name} </strong>}
         {message.restricted ? <span className="muted">你没有权限查看此回复。</span>
           : message.use_sandbox ? <pre>{message.content}</pre>
           : agent ? <Report content={message.content} /> : <span>{message.content}</span>}
+        {!message.restricted && <Citations references={message.references} spaceId={spaceId} />}
+        {!message.restricted && !!message.upstream?.length && <details><summary>上游依据</summary>
+          <Citations references={message.upstream} spaceId={spaceId} /></details>}
       </div>
+      {!message.restricted && <div className="row chat-actions">
+        {quote && <button className="text-btn" onClick={() => quote(message.id)}>引用</button>}
+        {task && <button className="text-btn" onClick={() => task(message.id)}>转任务</button>}
+      </div>}
     </div>
   </div>;
 }
 
-function Transcript({ room, me, earlier, older, latest, forceScroll }) {
+function Transcript({ room, me, spaceId, earlier, older, latest, forceScroll, quote, task }) {
   const log = useRef(null);
   const pinned = useRef(true);
   const last = room.messages.at(-1)?.id;
@@ -177,7 +211,8 @@ function Transcript({ room, me, earlier, older, latest, forceScroll }) {
     {room.more && <button className="text-btn chat-history" onClick={() => older(room.messages[0].id)}>查看更早消息</button>}
     {!room.messages.length && <Empty icon={MessageCircle} title="还没有消息"
       description={room.agents.length ? '发送群消息，或在下方选择一位 Agent 发起任务。' : '发条消息，开始讨论吧。'} />}
-    {room.messages.map(message => <ChatMessage key={message.id} message={message} me={me} />)}
+    {room.messages.map(message => <ChatMessage key={message.id} message={message} me={me} spaceId={spaceId}
+      quote={!earlier && quote} task={room.can_task && task} />)}
     {earlier && <div className="row chat-history">
       <button className="btn small" onClick={() => older(null)}>下一页</button>
       <button className="text-btn" onClick={latest}>返回最新消息</button>
@@ -187,12 +222,14 @@ function Transcript({ room, me, earlier, older, latest, forceScroll }) {
 
 const agentKey = a => a.id + '/' + a.version + (a.sandbox ? '/' + a.sandbox.version : '');
 
-export function ChatComposer({ room, path, sent, hidden }) {
+export function ChatComposer({ room, path, sent, hidden, quote, clearQuote }) {
   const [target, setTarget] = useState('');
   const [sandbox, setSandbox] = useState(false);
   const [text, setText] = useState('');
   const [keyword, setKeyword] = useState('');
   const [consent, setConsent] = useState(false);
+  const [include, setInclude] = useState(false);
+  useEffect(() => { setInclude(false); setConsent(false); }, [quote?.id, target, sandbox]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const agent = room.agents.find(a => agentKey(a) === target);
@@ -213,6 +250,8 @@ export function ChatComposer({ room, path, sent, hidden }) {
     setConsent(false);
     try {
       const body = { content: text };
+      if (quote) body.reply_to = quote.id;
+      if (quote && include && model && !runScript) body.include_quote = true;
       if (agent) {
         body.agent_id = agent.id;
         body.version = agent.version;
@@ -232,6 +271,10 @@ export function ChatComposer({ room, path, sent, hidden }) {
   }
 
   return <form className="chat-composer" hidden={hidden} onSubmit={send}>
+    {quote && <div className="row between chat-quote">
+      <span>{quote.name} · {quote.content.slice(0, 100)}</span>
+      <button className="text-btn" type="button" onClick={clearQuote} disabled={busy}>取消引用</button>
+    </div>}
     <div className="row chat-target">
       <select aria-label="发送方式" value={target} disabled={busy} onChange={e => {
         setTarget(e.target.value); setSandbox(false); setConsent(false); setKeyword(''); setError('');
@@ -259,6 +302,9 @@ export function ChatComposer({ room, path, sent, hidden }) {
           e.currentTarget.form.requestSubmit();
         }
       }} />
+    {quote && model && !runScript && <label className="row chat-consent">
+      <input type="checkbox" checked={include} disabled={busy} onChange={e => { setInclude(e.target.checked); setConsent(false); }} />
+      同时把引用的消息发给模型作为背景（最多 4000 字）</label>}
     {model && <label className="row chat-consent"><input type="checkbox" required checked={consent} disabled={busy}
       onChange={e => setConsent(e.target.checked)} />{runScript ? '允许将任务发送至模型服务并在沙箱中执行生成的 Python 脚本' : '允许将本次任务和命中资料发送至模型服务'}</label>}
     {(blocked || error) && <p className="error" role="alert">{blocked ? '当前无法调用此 Agent，请重新选择。' : error}</p>}
@@ -271,53 +317,109 @@ export function ChatComposer({ room, path, sent, hidden }) {
   </form>;
 }
 
-function ChatRoom({ base, id, me, updated, notify }) {
+function ChatRoom({ base, id, me, spaceId, updated, notify, openArtifact, revision }) {
   const path = base + '/' + id;
   const [dialog, setDialog] = useState(null);
+  const [quotedId, quote] = useState(null);
   const [history, setHistory] = useState([]);
   const forceScroll = useRef(false);
   const page = path + (history.length ? '?before=' + history.at(-1) : '');
-  const state = useChatData(page, 4000);
+  const state = useChatData(page, 4000, revision);
   const room = state.data;
   function refresh() {
     state.refresh();
     updated();
   }
   if (!room) return <Loading state={state} />;
+  const quoted = room.messages.find(m => m.id === quotedId && !m.restricted);
+  const pending = room.tasks.filter(t => !t.restricted && !['done', 'cancelled'].includes(t.status)).length;
   return <section className="chat-room">
     <header className="row between">
       <div><h2>{room.name}</h2><small className="muted">{room.members.length} 位成员 · {room.agents.length} 个 Agent</small></div>
-      <button className="btn small" onClick={() => setDialog('members')}><Users />成员与权限</button>
+      <div className="row">
+        <button className="btn small" onClick={() => setDialog({ tasks: true })}>群任务{pending ? ' · ' + pending : ''}</button>
+        <button className="btn small" onClick={() => setDialog('members')}><Users />成员与权限</button>
+      </div>
     </header>
     {state.error && <Loading state={state} />}
     {state.path !== page ? <p className="chat-log muted" role="status">正在加载消息…</p> :
-      <Transcript key={page} room={room} me={me} forceScroll={forceScroll} earlier={history.length > 0}
+      <Transcript key={page} room={room} me={me} spaceId={spaceId} forceScroll={forceScroll} earlier={history.length > 0}
+        quote={quote} task={messageId => setDialog({ tasks: true, messageId })}
         older={before => setHistory(before ? [...history, before] : history.slice(0, -1))} latest={() => setHistory([])} />}
-    <ChatComposer hidden={history.length > 0 || state.path !== page} room={room} path={path} sent={() => {
+    <ChatComposer hidden={history.length > 0 || state.path !== page} room={room} path={path} quote={quoted} clearQuote={() => quote(null)} sent={() => {
+      quote(null);
       forceScroll.current = true;
       setHistory([]);
       refresh();
     }} />
-    {dialog === 'members' && <ChatMembers room={room} path={path} refresh={state.refresh}
+    {dialog?.tasks && <ChatTasks room={room} path={path} spaceId={spaceId} me={me} messageId={dialog.messageId} openArtifact={openArtifact}
+      close={() => setDialog(null)} refresh={refresh} />}
+    {dialog === 'members' && <ChatMembers room={{ ...room, me }} path={path} refresh={state.refresh}
       edit={() => setDialog({ room })} close={() => setDialog(null)} />}
     {dialog?.room && room.can_manage && <ChatEditor base={base} room={dialog.room} me={me}
       close={() => setDialog(null)} saved={() => { setDialog(null); refresh(); notify('群聊已更新'); }} />}
   </section>;
 }
 
-export default function Chats({ space, data, notify }) {
+function TaskInbox({ base, me, spaceId, openArtifact, notify, close, updated }) {
+  const [filter, setFilter] = useState('all');
+  const [pages, setPages] = useState([]);
+  const [selected, select] = useState(null);
+  const page = base + '/inbox?' + new URLSearchParams({ filter, ...(pages.length && { after: pages.at(-1) }) });
+  const path = selected ? base + '/' + selected.chat_id : page;
+  const state = useChatData(path, selected ? 4000 : 12000);
+  const data = state.path === path ? state.data : null;
+  useEffect(() => {
+    if (!selected && pages.length && state.path === path && state.status === 409) {
+      setPages([]); notify('待办或权限已变化，已返回首页');
+    }
+  }, [selected, pages.length, state.path, state.status, path, notify]);
+  const back = () => select(null);
+  if (selected && data) return <ChatTasks room={data} taskId={selected.id} refresh={updated}
+    {...{ path, me, spaceId, openArtifact, back, close }} />;
+  return <Modal title="我的待办" wide onClose={close}>
+    <div className="task-board stack">
+      {selected ? <button className="text-btn" onClick={back}>返回我的待办</button> :
+        <div className="row inbox-filters">
+          {Object.entries({ all: '全部', work: '待我处理', review: '待我验收' }).map(([key, label]) =>
+            <button key={key} aria-pressed={filter === key} className="btn small"
+              onClick={() => { setFilter(key); setPages([]); }}>{label}</button>)}
+        </div>}
+      {!data || state.error ? <Loading state={state} /> : <>
+        {!data.items.length && <p className="muted">本空间各群暂无符合条件的待办。</p>}
+        {data.items.map(task => <button key={task.id} className="task-summary row between"
+          onClick={() => select({ id: task.id, chat_id: task.chat_id })}>
+          <span><strong>{task.title}</strong><small className="muted">{task.room} · {formatTime(task.updated_at)}</small></span>
+          {task.status === 'review' ? <span className="badge orange">待我验收</span> : <span className="badge green">待我处理</span>}
+        </button>)}
+        {(pages.length > 0 || data.next) && <div className="row between">
+          <button className="btn small" disabled={!pages.length} onClick={() => setPages(pages.slice(0, -1))}>上一页</button>
+          <span className="muted">第 {pages.length + 1} 页</span>
+          <button className="btn small" disabled={!data.next} onClick={() => setPages([...pages, data.next])}>下一页</button>
+        </div>}
+      </>}
+    </div>
+  </Modal>;
+}
+
+export default function Chats({ space, data, notify, openArtifact }) {
   const base = '/spaces/' + space.id + '/chats';
   const state = useChatData(base, 12000);
   const [selected, setSelected] = useState('');
   const [creating, setCreating] = useState(false);
+  const [inbox, setInbox] = useState(false);
+  const [revision, setRevision] = useState(0);
   const rooms = state.data;
+  const pending = rooms?.reduce((total, room) => total + (room.my_tasks ?? 0), 0);
   const active = rooms?.find(room => room.id === selected) ?? rooms?.[0];
   const canCreate = space.role !== 'viewer';
   useEffect(() => {
     if (rooms) setSelected(id => rooms.some(room => room.id === id) ? id : rooms[0]?.id ?? '');
   }, [rooms]);
   return <>
-    <PageHeader title="群聊" description="和空间成员一起讨论，按个人权限调用群内 Agent。">
+    <PageHeader title="群聊" description="讨论问题、分派任务，用群内 Agent 核实和整理依据。">
+      {canCreate && active && <button className="btn" onClick={() => setInbox(true)}>
+        <ListChecks />我的待办{pending ? ' · ' + pending : ''}</button>}
       {canCreate && <button className="btn primary" onClick={() => setCreating(true)}><Plus />新建群聊</button>}
     </PageHeader>
     {state.error && rooms && <Loading state={state} />}
@@ -330,14 +432,18 @@ export default function Chats({ space, data, notify }) {
         {rooms.map(room => <button key={room.id} className="row" aria-current={room.id === active.id}
           onClick={() => setSelected(room.id)}>
           <span className="mini-mark"><MessagesSquare size={17} /></span>
-          <span><strong>{room.name}</strong><small>{room.member_count} 人 · {room.agent_count} 个 Agent</small></span>
+          <span><strong>{room.name}</strong><small>{room.member_count} 人 · {room.agent_count} 个 Agent</small>
+            {!!room.my_tasks && <span className="badge orange">我的待办 · {room.my_tasks}</span>}</span>
         </button>)}
       </aside>
       <select className="chat-switch" aria-label="切换群聊" value={active.id} onChange={e => setSelected(e.target.value)}>
-        {rooms.map(room => <option key={room.id} value={room.id}>{room.name}</option>)}
+        {rooms.map(room => <option key={room.id} value={room.id}>{room.name}{room.my_tasks ? ' · 我的待办 ' + room.my_tasks : ''}</option>)}
       </select>
-      <ChatRoom key={active.id} base={base} id={active.id} me={data.user.id} updated={state.refresh} notify={notify} />
+      <ChatRoom key={active.id} base={base} id={active.id} me={data.user.id} spaceId={space.id} updated={state.refresh} revision={revision}
+        notify={notify} openArtifact={openArtifact} />
     </div>}
+    {inbox && canCreate && <TaskInbox {...{ base, notify, openArtifact }} spaceId={space.id} me={data.user.id}
+      updated={() => { state.refresh(); setRevision(n => n + 1); }} close={() => setInbox(false)} />}
     {creating && <ChatEditor base={base} me={data.user.id} close={() => setCreating(false)} saved={id => {
       setCreating(false); setSelected(id); state.refresh(); notify('群聊已创建');
     }} />}

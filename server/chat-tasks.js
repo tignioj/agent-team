@@ -1,0 +1,225 @@
+import { audit, checkVersion, db, fail, id, requiredText, route, withSession } from './core.js';
+import { requireResource, visibleResources } from './resource-access.js';
+import { agentConfig, executionScope } from './agent-config.js';
+import { runAgent } from './agents.js';
+import { append, chatFor, checkAgent, members, space } from './chat-access.js';
+import { messagesFor } from './chat-messages.js';
+import { captureInputs } from './evidence.js';
+import { createArtifact } from './artifacts.js';
+import { indexWarning } from '../shared/evidence.ts';
+
+function event(req, key, action) {
+  const labels = { submit: '提交核实结果', approve: '验收通过', return: '退回重做',
+    assign: '调整分工', replan: '重新编排', cancel: '取消任务' };
+  db.prepare("UPDATE chats SET updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").run(req.params.chatId);
+  audit(req, 'chat.task', { space_id: req.params.spaceId, target_id: key, detail: labels[action] ?? action });
+}
+
+function assignee(req, key) {
+  if (!members(req.params.spaceId, req.params.chatId).some(m => m.id === key && m.role !== 'viewer')) {
+    fail(400, '请选择群内非访客成员负责');
+  }
+  return key;
+}
+
+function stepsFor(req, steps) {
+  if (!Array.isArray(steps) || steps.length > 4) fail(400, '任务最多安排 4 个 Agent 步骤');
+  return steps.map(row => {
+    const agent_id = requiredText(row?.agent_id, '步骤 Agent');
+    checkAgent(req, agent_id);
+    const resource = requireResource(req.user, space(req), agent_id);
+    checkVersion(resource, row.version);
+    const config = agentConfig(req.user, agent_id, row.version);
+    if (!config?.sources.length || !resource.can_run) fail(403, '请选择允许调用的问答 Agent');
+    const task = requiredText(row.task, '步骤说明', 500);
+    const q = row.q ? requiredText(row.q, '步骤检索词') : '';
+    if (!q && config.engine === 'local') fail(400, '本地检索步骤需填写关键词');
+    return { agent_id, version: row.version, task, q };
+  });
+}
+
+function create(req) {
+  const chat = chatFor(req);
+  const path = space(req, true);
+  const { body, user } = req;
+  checkVersion(chat, body.chat_version);
+  messagesFor(req).requireMessage(body.source_id);
+  const key = id();
+  const assigned = assignee(req, body.assignee_id);
+  const reviewer = body.reviewer_id ? assignee(req, body.reviewer_id) : assigned === user.id
+    ? members(path.space_id, chat.id).find(m => m.id !== user.id && m.role !== 'viewer')?.id : user.id;
+  if (!reviewer || assigned === reviewer) fail(400, '请选择另一位非访客成员验收');
+  const steps = stepsFor(req, body.steps ?? []);
+  const title = requiredText(body.title, '任务标题', 100);
+  const open = db.prepare("SELECT count(*) n FROM chat_tasks WHERE chat_id=? AND status NOT IN ('done','cancelled')").get(chat.id).n;
+  if (open >= 50) fail(409, '请先处理已有的 50 个待办任务');
+  db.prepare(`INSERT INTO chat_tasks (id,tenant_id,space_id,chat_id,title,creator_id,assignee_id,reviewer_id,steps,source_id,latest_id)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(key, user.tenant_id, path.space_id, chat.id, title, user.id, assigned, reviewer,
+    JSON.stringify(steps), body.source_id, body.source_id);
+  event(req, key, '创建并指派');
+  return { id: key, version: 1 };
+}
+
+function rights(chat, user, task) {
+  const mine = task.assignee_id === user.id && chat.can_task;
+  const manage = chat.can_task && (chat.can_manage || user.id === task.creator_id);
+  return { mine, manage, review: chat.can_task && user.id === task.reviewer_id && !mine };
+}
+
+export function taskList(req, chat, agents, reader) {
+  const rows = db.prepare(`SELECT * FROM chat_tasks WHERE chat_id=? ORDER BY
+    status IN ('done','cancelled'), updated_at DESC, rowid DESC LIMIT 80`).all(chat.id);
+  return rows.map(task => {
+    const { id, status, step, title, creator_id, assignee_id, reviewer_id, version, updated_at } = task;
+    const note = task.note_source_id && reader.get(task.note_source_id).message.restricted ? '验收意见不可见' : task.note;
+    const source = reader.get(task.source_id).message;
+    const latest = reader.get(task.latest_id).message;
+    if (source.restricted || latest.restricted) {
+      const cancel = rights(chat, req.user, task).manage && ['open','active','review'].includes(status);
+      return { id, restricted: true, ...(cancel && { can_cancel: true, version }) };
+    }
+    const steps = JSON.parse(task.steps).map(row => {
+      const agent = agents.find(a => a.id === row.agent_id);
+      if (!agent) return { blocked: 'Agent 已移除或不可见' };
+      return { ...row, name: agent.name, engine: agent.engine,
+        blocked: agent.version !== row.version ? 'Agent 已更新，请重新编排' : agent.blocked };
+    });
+    const output = task.artifact_id && visibleResources(req.user, space(req), task.artifact_id)?.[0];
+    return { id, status, step, title, creator_id, assignee_id, reviewer_id, note, version, updated_at, steps,
+      ...rights(chat, req.user, task), source: { id: source.id, content: source.content.slice(0, 280).toWellFormed() },
+      result: latest.id === source.id ? null : { ...latest, content: latest.content.slice(0, 4000).toWellFormed(), truncated: latest.content.length > 4000 },
+      artifact: output ? { id: output.id, name: output.name } : null };
+  });
+}
+
+function load(req, version) {
+  const chat = chatFor(req);
+  space(req, true);
+  const task = db.prepare('SELECT * FROM chat_tasks WHERE chat_id=? AND id=?').get(chat.id, req.params.taskId);
+  if (!task) fail(404, '群任务不存在');
+  checkVersion(task, version);
+  if (['cancelled', 'done'].includes(task.status)) fail(409, '此任务已经结束');
+  return { chat, task, steps: JSON.parse(task.steps), ...rights(chat, req.user, task) };
+}
+
+function publish(req, chat, task, latest) {
+  if (!chat.can_set_access || req.body.confirm_publish !== true) fail(403, '需空间所有者确认发布至本空间');
+  const path = space(req, true);
+  const agentId = latest.message.agent_id;
+  if (!agentId || !latest.direct.some(input => input.cited)) fail(409, '仅可发布有引用的 Agent 验收结果');
+  checkAgent(req, agentId);
+  const resource = requireResource(req.user, path, agentId);
+  checkVersion(resource, latest.agent_version);
+  const config = agentConfig(req.user, agentId, resource.version);
+  const scope = executionScope(req.user, path, resource, config);
+  if (!resource.can_run || !scope.outputs.includes('file')) fail(403, '当前不允许生成静态报告');
+  if (indexWarning(scope.index)) fail(409, indexWarning(scope.index));
+  const artifact = createArtifact({ user: req.user, path, name: req.body.name, output: 'file',
+    content: latest.message.content, runId: latest.run_id, origin: '群任务验收',
+    inputs: [...latest.direct, ...latest.prior.map(ref => ({ ...ref, cited: false }))] });
+  db.prepare('UPDATE agent_runs SET output_id=? WHERE id=?').run(artifact.id, latest.run_id);
+  return artifact;
+}
+
+function update(req) {
+  const { body } = req;
+  const { chat, task, steps, mine, manage, review } = load(req, body.version);
+  if (task.status === 'running') fail(409, '请先等待该步骤完成或停止运行');
+  const action = body.action;
+  // Withdrawing a stale task must remain possible after losing all evidence.
+  // Do not load, return, or quote the restricted message in that case.
+  const latest = action === 'cancel' && manage ? null : messagesFor(req).requireMessage(task.latest_id);
+  let { status, step, latest_id, assignee_id, reviewer_id, note, note_source_id } = task;
+  let plan = steps, artifact = null;
+  if (action === 'submit' && mine && !steps.length && status === 'open') {
+    const content = requiredText(body.content, '核实结果', 4000);
+    latest_id = append(req, content, null, false, [], latest).id;
+    status = 'review';
+  } else if (action === 'cancel' && manage) {
+    status = 'cancelled';
+  } else if (action === 'assign' && manage) {
+    if (status !== 'review') assignee_id = assignee(req, body.assignee_id);
+    reviewer_id = assignee(req, body.reviewer_id ?? reviewer_id);
+    if (assignee_id === reviewer_id) fail(400, '负责人和验收人必须不同');
+  } else if (action === 'replan' && manage && status !== 'review') {
+    plan = stepsFor(req, body.steps);
+    latest_id = task.source_id;
+    step = 0;
+    status = 'open';
+  } else if (action === 'return' && review && status === 'review') {
+    status = 'open';
+    note = requiredText(body.note, '退回原因', 500);
+    note_source_id = latest_id;
+    latest_id = task.source_id;
+    step = 0;
+  } else if (action === 'approve' && review && status === 'review') {
+    if (body.name !== undefined) artifact = publish(req, chat, task, latest);
+    note = body.note ? requiredText(body.note, '验收说明', 500) : '';
+    note_source_id = latest_id;
+    status = 'done';
+  } else fail(403, '当前身份或任务阶段不支持此操作，仅指定的独立验收人可通过或退回');
+  db.prepare(`UPDATE chat_tasks SET status=?, step=?,latest_id=?,assignee_id=?,reviewer_id=?,note=?,note_source_id=?,steps=?,artifact_id=?,
+    version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
+    .run(status, step, latest_id, assignee_id, reviewer_id, note, note_source_id, JSON.stringify(plan), artifact?.id ?? null, task.id);
+  event(req, task.id, action);
+  return { id: task.id, version: task.version + 1, status, artifact };
+}
+
+async function advance(req, res) {
+  const body = req.body;
+  const { chat, task, steps, next, parent, source, config } = withSession(req, () => {
+    const { chat, task, steps, mine } = load(req, body.version);
+    if (!mine) fail(403, '仅当前负责人可执行任务步骤');
+    const next = steps[task.step];
+    if (!next || !['open', 'active'].includes(task.status)) fail(409, '当前无可执行的步骤');
+    checkAgent(req, next.agent_id);
+    checkVersion(requireResource(req.user, space(req), next.agent_id), next.version);
+    const config = agentConfig(req.user, next.agent_id, next.version);
+    const reader = messagesFor(req);
+    const parent = reader.requireMessage(task.latest_id, config.engine === 'model');
+    const source = reader.requireMessage(task.source_id, config.engine === 'model');
+    return { chat, task, steps, next, parent, source, config };
+  });
+  req.params.id = next.agent_id;
+  req.body = { space_id: req.params.spaceId, task: next.task, q: next.q, version: next.version, confirm_model: body.confirm_model };
+  let running = null;
+  const result = await runAgent(req, {
+    background: source.message.id === parent.message.id ? [source.context] : [source.context, parent.context],
+    check() {
+      const current = load(req, task.version + Number(!!running));
+      checkVersion(checkAgent(req, next.agent_id), chat.version);
+      if (!current.mine || current.task.running_id !== running) fail(409, '任务负责人或进度已变化');
+      messagesFor(req).requireMessage(task.latest_id, config.engine === 'model');
+    },
+    start(runId) {
+      running = runId;
+      db.prepare("UPDATE chat_tasks SET status='running',running_id=?,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?")
+        .run(runId, task.id);
+      event(req, task.id, '执行步骤 ' + (task.step + 1));
+    },
+    finish({ id, answer, references, warnings }) {
+      if (!references.length || warnings.length) fail(409, '证据不足或索引不完整，本步骤未推进。请核实资料和检索词');
+      const inputs = captureInputs(references, config);
+      const reply = append(req, answer, id, true, inputs, parent);
+      const status = task.step + 1 === steps.length ? 'review' : 'active';
+      db.prepare(`UPDATE chat_tasks SET status=?,step=step+1,latest_id=?,running_id=NULL,version=version+1,
+        updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(status, reply.id, task.id);
+      event(req, task.id, status === 'review' ? '提交验收' : '步骤完成');
+    },
+  });
+  res.json({ id: task.id, run_id: result.id, version: task.version + 2 });
+}
+
+export function registerTasks(app, root) {
+  const path = root + '/:chatId/tasks';
+  app.post(path, route(create));
+  app.put(path + '/:taskId', route(update));
+  app.get(path + '/:taskId/result', route(req => {
+    const chat = chatFor(req);
+    const task = db.prepare('SELECT latest_id,version FROM chat_tasks WHERE chat_id=? AND id=?').get(chat.id, req.params.taskId);
+    checkVersion(task, Number(req.query.version));
+    const { message } = messagesFor(req).requireMessage(task.latest_id);
+    return { content: message.content };
+  }));
+  app.post(path + '/:taskId/run', advance);
+}

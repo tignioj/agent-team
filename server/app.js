@@ -1,5 +1,6 @@
 import express from 'express';
-import { db, fail, initialize, route } from './core.js';
+import { db, fail, identify, initialize, route } from './core.js';
+import registerOperations from './operations.js';
 import registerAccounts from './accounts.js';
 import registerSpaces from './spaces.js';
 import registerResources from './resources.js';
@@ -94,6 +95,7 @@ export function createApp() {
     if (Array.isArray(req.body)) fail(400, '请求体格式错误');
     next();
   });
+  registerOperations(app);
   registerAccounts(app);
   registerSpaces(app);
   registerResources(app);
@@ -107,6 +109,15 @@ export function createApp() {
   app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在' }));
   app.use((error, req, res, next) => {
     if (res.headersSent) return next(error);
+    if (error.code === 'ERR_SQLITE_ERROR' && [5, 6].includes(error.errcode & 255)) {
+      req.sqliteBusy = true;
+      // A competing WAL writer can prevent BEGIN before authentication.
+      // Attribute this sample only if a read-only session lookup still works.
+      if (!req.user) {
+        try { req.user = identify(req); } catch { /* unscoped; do not collect */ }
+      }
+      return res.status(503).json({ error: '数据库繁忙，请先核对操作结果再重试' });
+    }
     const status = error.status ?? 500;
     if (status >= 500) console.error(error);
     let message = status < 500 ? error.message : '请求失败，请稍后再试';

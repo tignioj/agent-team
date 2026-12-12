@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pencil, Plus, Share2, ShieldCheck, UsersRound } from 'lucide-react';
-import { api, Avatar, Confirm, Empty, Form, Modal, roleNames } from './ui.jsx';
+import { api, Avatar, Empty, Form, Modal, roleNames } from './ui.jsx';
 
 const permissions = { inherit: '跟随角色', none: '禁止访问', read: '只读', write: '可读写' };
 
@@ -63,34 +63,102 @@ function MemberForm({ item, resource, onClose, saved }) {
   </Modal>;
 }
 
+function Impact({ data, run }) {
+  return <section className="grant-impact stack" aria-live="polite">
+    <strong>授权影响预览</strong>
+    <div>涉及 {data.audience} 个成员身份，变更后 {data.selected} 个通过本条授权可访问，{data.unavailable} 个失去访问权。</div>
+    {run && <div className={data.runnable < data.selected ? 'red-text' : ''}>其中 {data.runnable} 个可运行 Agent。请核对知识库版本、技能及执行策略。</div>}
+    {[['agents', 'Agent 运行'], ['artifacts', '产物访问'], ['downloads', '产物下载']].map(([key, label]) =>
+      (data[key].lost || data[key].gained) ? <div key={key} className={data[key].lost ? 'red-text' : ''}>
+        {label} · {data[key].lost} 条依赖路径将失效，{data[key].gained} 条将生效</div> : null)}
+    {data.partial && <div className="red-text">仅抽查了 {data.checked} 个身份、最多 64 个相关资源，影响可能更多。</div>}
+    {data.affected?.map((item, i) => <div key={i}>本空间 · {item.name} ·
+      {item.lost.map(k => ({ agents: '运行', artifacts: '访问', downloads: '下载' })[k]).join('、')}将受影响</div>)}
+    {data.agent_updates?.length > 0 && <div>将同时切换 {data.agent_updates.length} 条 Agent 授权。任何一项校验失败，全部保留原版本。</div>}
+    {(data.artifacts.lost > 0 || data.downloads.lost > 0) && <p>如需继续使用历史产物，请保留或恢复原授权版本，或用新版本重新生成。</p>}
+    <small className="muted">按当前活跃成员与有效授权估算，同一成员在不同空间分别计算。保存时会重新校验权限。</small>
+  </section>;
+}
+
+function Revoke({ item, onClose, saved }) {
+  const [preview, setPreview] = useState(null);
+  const path = '/grants/' + item.id;
+  const body = { version: item.version };
+  return <Modal title="撤回共享授权" onClose={onClose}>
+    <Form onCancel={onClose} submitLabel={preview ? '撤回授权' : '预览撤回影响'} onSave={async () => {
+      if (!preview) return setPreview(await api(path + '/preview', { method: 'POST', body: { ...body, revoke: true, include_affected: true } }));
+      await api(path, { method: 'DELETE', body });
+      saved('已撤回共享授权');
+    }}>
+      <p>撤回「{item.shared_name}」中的这条授权后，系统会按其他有效授权重新判断成员权限。</p>
+      {preview && <Impact data={preview} />}
+    </Form>
+  </Modal>;
+}
+
 function GrantForm({ item, resource, data, hubs, onClose, saved }) {
   const [hub, setHub] = useState(item?.shared_id || hubs[0].id);
+  const [preview, setPreview] = useState(null);
+  const [version, setVersion] = useState(item?.resource_version || resource.versions[0].version);
+  const [audience, setAudience] = useState({ space: item?.target_space_id ?? 'all', role: item?.role });
+  const [agents, setAgents] = useState([]);
+  const [warning, setWarning] = useState('');
+  const pair = item && resource.kind === 'kb' && audience.space === (item.target_space_id ?? 'all') && audience.role === item.role;
+  useEffect(() => {
+    if (!item || resource.kind !== 'kb') return;
+    let active = true;
+    api('/grants/' + item.id + '/compatible-agents').then(rows => { if (active) setAgents(rows); })
+      .catch(err => { if (active) setWarning(err.message); });
+    return () => { active = false; };
+  }, [item?.id, resource.kind]);
+  const compatible = new Map();
+  if (pair) for (const agent of agents) {
+    if (agent.kb_version !== version) continue;
+    if (!compatible.has(agent.id)) compatible.set(agent.id, { ...agent, bindings: [] });
+    compatible.get(agent.id).bindings.push(agent);
+  }
   const targets = data.directory.filter(space => data.participation.some(row =>
     row.space_id === space.id && row.hub_id === hub && row.status === 'active'));
   async function save(values) {
     const path = item ? '/grants/' + item.id : '/resources/' + resource.id + '/grants';
-    await api(path, { method: item ? 'PUT' : 'POST', body: {
-      shared_id: hub, target_space_id: values.space || null, role: values.role,
+    const updates = [...compatible.values()].filter(a => values['agent_' + a.id]).map(a => ({
+      grant_id: a.id, version: a.version, resource_version: Number(values['agent_' + a.id]),
+    }));
+    const body = {
+      shared_id: hub, target_space_id: values.space === 'all' ? null : values.space, role: values.role,
       ...actionValues(resource, values.access, values), access: values.access,
       resource_version: Number(values.version), version: item?.version,
-    } });
+      ...(updates.length && { agent_updates: updates }),
+    };
+    const fingerprint = JSON.stringify(body);
+    if (preview?.fingerprint !== fingerprint) {
+      const impact = await api(path + '/preview', { method: 'POST', body: { ...body, include_affected: true } });
+      setPreview({ fingerprint, impact, run: body.can_run });
+      return;
+    }
+    await api(path, { method: item ? 'PUT' : 'POST', body });
     saved(item ? '共享授权已更新' : '已发布到共享空间');
   }
 
   return <Modal title={item ? '修改共享授权' : '发布到共享空间'} onClose={onClose}>
-    <Form onSave={save} onCancel={onClose} submitLabel={item ? '保存授权' : '确认发布'}>
+    <Form onSave={save} onCancel={onClose} submitLabel={!preview ? '预览授权影响' : item ? '保存授权' : '确认发布'}>
+      <div className="stack" onChange={() => setPreview(null)}>
       <div className="form-grid">
         <label className="field">共享空间<select value={hub} disabled={!!item} onChange={e => setHub(e.target.value)}>
           {hubs.map(h => <option key={h.id} value={h.id}>{h.name}</option>)}
         </select></label>
-        <label className="field">发布版本<select name="version" defaultValue={item?.resource_version || resource.versions[0].version}>
+        <label className="field">发布版本<select name="version" value={version} onChange={e => setVersion(Number(e.target.value))}>
           {resource.versions.map((v, i) => <option key={v.version} value={v.version}>v{v.version}{i === 0 ? '（最新）' : ''}</option>)}
         </select></label>
-        <label className="field">参与空间<select name="space" key={hub} defaultValue={item?.target_space_id || ''}>
-          <option value="">全部参与空间</option>
+        <label className="field">参与空间<select name="space" required key={hub} defaultValue={item ? item.target_space_id ?? 'all' : ''}
+          onChange={e => setAudience({ ...audience, space: e.target.value })}>
+          <option value="" disabled>请选择参与空间</option>
+          <option value="all">全部参与空间</option>
           {targets.map(space => <option key={space.id} value={space.id}>{space.name}</option>)}
         </select></label>
-        <label className="field">成员角色<select name="role" defaultValue={item?.role || 'all'}>
+        <label className="field">成员角色<select name="role" required defaultValue={item?.role || ''}
+          onChange={e => setAudience({ ...audience, role: e.target.value })}>
+          <option value="" disabled>请选择角色</option>
           <option value="all">所有角色</option>
           {Object.entries(roleNames).map(([role, label]) => <option key={role} value={role}>{label}</option>)}
         </select></label>
@@ -99,6 +167,18 @@ function GrantForm({ item, resource, data, hubs, onClose, saved }) {
         <option value="read">只读</option><option value="write">可读写 · 提交修订供审核</option>
       </select></label>
       <ActionFields resource={resource} item={item} />
+      {warning && <p className="error">未能读取配套版本 · {warning}</p>}
+      {compatible.size > 0 && <div className="stack" key={version}>
+        <strong>配套发布 Agent</strong>
+        <small className="muted">仅列出同一受众中已授权且绑定知识库 v{version} 的版本，最多同时切换 5 项。请先核对所选 Agent 的配置和简介。</small>
+        {[...compatible.values()].map(a => <label key={a.id} className="field">{a.name}<select name={'agent_' + a.id}>
+          <option value="">保持 v{a.resource_version} 不变</option>
+          {a.bindings.map(b => <option key={b.agent_version} value={b.agent_version}>
+            切换至 v{b.agent_version} · {b.mode === 'read' ? '需原文权限' : '需检索权限'}</option>)}
+        </select></label>)}
+      </div>}
+      </div>
+      {preview && <Impact data={preview.impact} run={preview.run} />}
       <p className="muted small-text">共享固定在所选版本。{resource.kind === 'kb' && '仅本空间可见的文档不会共享。'}
         {resource.kind === 'agent' && '请在同一共享空间分别授权 Agent 所依赖的知识库版本。'}
         {['file', 'app'].includes(resource.kind) && 'Agent 产物的访问和下载还需每份来源资料的对应授权。'}匹配多条授权时，优先按具体空间、再按具体角色选择。访客不能提交修订。</p>
@@ -189,10 +269,6 @@ export default function Permissions({ resource, data, hubs, reload, notify, open
     {modal?.type === 'limits' && <LimitForm {...props} />}
     {modal?.type === 'member' && <MemberForm {...props} />}
     {modal?.type === 'grant' && hubs.length > 0 && <GrantForm {...props} />}
-    {modal?.type === 'revoke' && <Confirm title="撤回共享授权" message={'撤回「' + modal.item.shared_name + '」中的这条授权后，系统会按其他有效授权重新判断成员权限。'}
-      confirmLabel="撤回授权" onClose={onClose} onConfirm={async () => {
-        await api('/grants/' + modal.item.id, { method: 'DELETE', body: { version: modal.item.version } });
-        saved('已撤回共享授权');
-      }} />}
+    {modal?.type === 'revoke' && <Revoke {...props} />}
   </div>;
 }

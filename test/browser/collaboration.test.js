@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { fixture, button, focus } from './fixture.js';
+
+test('双账号编辑，新增其他文档不丢稿、同篇冲突可合并、撤权后清除原文', { timeout: 45000 }, async t => {
+  const { admin, owner, api, a, local, path, kb } = await fixture(t);
+  for (const tab of [admin, owner]) {
+    await tab.goto('/');
+    await button(tab, '查看 产品手册').click();
+  }
+  const text = admin.getByRole('textbox', { name: '文档正文' });
+  const save = button(admin, '保存新版本');
+  await button(admin, '编辑 售后.md').click();
+  await text.fill('保修期两年，请保留发票。');
+  await button(owner, '新建文档').click();
+  const modal = owner.getByRole('dialog');
+  await modal.getByRole('textbox', { name: '文档名称' }).fill('更新日志.md');
+  await modal.getByRole('textbox', { name: '文档正文' }).fill('新增说明。');
+  await button(modal, '新建文档').click();
+  await modal.waitFor({ state: 'hidden' });
+  await focus(admin);
+  await admin.getByText(/当前文档未被修改/).waitFor();
+  assert.equal(await text.inputValue(), '保修期两年，请保留发票。');
+  assert.ok(await save.isDisabled());
+  await button(admin, '以 v3 继续编辑').click();
+  await api(owner, 'PUT', path, { ...local, version: 3, name: '售后.md', content: '保修期三年。', scope: 'local' });
+  // Saving without a focus event must also detect a stale edit.
+  await save.click();
+  await admin.getByText('保修期三年。', { exact: true }).waitFor();
+  assert.equal(await text.inputValue(), '保修期两年，请保留发票。');
+  assert.ok(await save.isDisabled());
+  await text.fill('保修期三年，请保留发票。');
+  await button(admin, '已核对，以 v4 继续编辑').click();
+  await save.click();
+  await text.waitFor({ state: 'hidden' });
+  const current = await api(owner, 'GET', path + '?' + new URLSearchParams(local));
+  assert.equal(current.content, '保修期三年，请保留发票。');
+  assert.equal(current.scope, 'local');
+  await admin.getByText(/知识库 · v5/).waitFor();
+  await button(admin, '编辑 售后.md').click();
+  await text.fill('第二份草稿');
+  await button(admin.getByRole('dialog'), '取消').click();
+  await button(admin.getByRole('dialog', { name: '放弃未保存的草稿' }), '取消').click();
+  assert.equal(await text.inputValue(), '第二份草稿');
+  await api(owner, 'PUT', '/resources/' + kb.id + '/members/' + a.id, { access: 'read', version: 0, can_read: false });
+  await focus(admin);
+  await text.waitFor({ state: 'detached' });
+  assert.equal(await button(admin, '编辑 售后.md').count(), 0);
+});
+
+test('企业成员界面发起应急交接，必须单独接受后才能管理空间', { timeout: 30000 }, async t => {
+  const { admin, api, a, b, local } = await fixture(t);
+  await admin.goto('/');
+  await button(admin, '企业成员').click();
+  await button(admin, '停用').click();
+  const dialog = admin.getByRole('dialog');
+  await dialog.getByText('产品团队').waitFor();
+  await button(dialog, '停用').click();
+  await button(admin, '空间交接').click();
+  await dialog.getByLabel('继任者').selectOption(a.id);
+  await dialog.getByLabel('交接原因').fill('原负责人离职');
+  await button(dialog, '发起交接').click();
+  await button(admin, '接受交接').waitFor();
+  assert.equal((await api(admin, 'GET', '/session')).spaces[0].owner_id, b.id);
+  await button(admin, '接受交接').click();
+  await button(dialog, '确认').click();
+  await dialog.waitFor({ state: 'hidden' });
+  const session = await api(admin, 'GET', '/session');
+  assert.equal(session.spaces.find(s => s.id === local.space_id).owner_id, a.id);
+  assert.equal(session.users.find(u => u.id === b.id).active, 0);
+});
+
+test('发布前须选择受众，变动后重新预览，撤回预览不更改版本', { timeout: 30000 }, async t => {
+  const { owner, post, api, local, kb } = await fixture(t);
+  await post(owner, '/hubs', { ...local, name: '产品协作中心' });
+  const grants = async () => (await api(owner, 'GET', '/resources/' + kb.id + '?' + new URLSearchParams(local))).grants;
+  await owner.goto('/');
+  await button(owner, '查看 产品手册').click();
+  await button(owner, '授权管理').click();
+  await button(owner, '发布授权').click();
+  const dialog = owner.getByRole('dialog');
+  const select = dialog.locator('select[name=space]');
+  assert.equal(await select.inputValue(), '');
+  await select.selectOption('all');
+  await dialog.locator('select[name=role]').selectOption('all');
+  await button(owner, '预览授权影响').click();
+  await dialog.getByText(/涉及 2 个成员身份/).waitFor();
+  assert.deepEqual(await grants(), []);
+  await dialog.locator('select[name=role]').selectOption('owner');
+  assert.equal(await button(dialog, '确认发布').count(), 0);
+  await button(dialog, '预览授权影响').click();
+  await dialog.getByText(/涉及 1 个成员身份/).waitFor();
+  await button(dialog, '确认发布').click();
+  await button(owner, '撤回').click();
+  await button(dialog, '预览撤回影响').click();
+  await dialog.getByText(/1 个失去访问权/).waitFor();
+  assert.equal((await grants())[0].version, 1);
+  await button(dialog, '撤回授权').click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.deepEqual(await grants(), []);
+});
+
+test('企业角色交接由对方独立确认，原管理人刷新后不能继续邀请成员', { timeout: 30000 }, async t => {
+  const { admin, owner, b } = await fixture(t);
+  await admin.goto('/');
+  await button(admin, '企业成员').click();
+  await button(admin, '交接管理员').click();
+  const dialog = admin.getByRole('dialog');
+  await dialog.getByRole('combobox', { name: '继任成员' }).selectOption(b.id);
+  await dialog.getByLabel('交接原因').fill('管理职责变更');
+  await dialog.getByRole('checkbox').check();
+  await button(dialog, '发起企业交接').click();
+  await button(admin, '撤销企业交接').waitFor();
+  await owner.goto('/');
+  await owner.getByRole('button', { name: /^企业成员/ }).click();
+  await button(owner, '接受企业交接').click();
+  await button(owner, '确认接任').click();
+  await button(owner, '邀请成员').waitFor();
+  await focus(admin);
+  await button(admin, '邀请成员').waitFor({ state: 'detached' });
+});

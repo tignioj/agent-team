@@ -3,8 +3,9 @@ import { promisify } from 'node:util';
 import { rateLimit } from 'express-rate-limit';
 import { audit, checkVersion, db, digest, fail, id, requiredText, route } from './core.js';
 import { revokeUserWork } from './resources.js';
-import { spaceDirectory } from './spaces.js';
+import { cancelInvalidTransfers, spaceDirectory } from './spaces.js';
 import registerOidc from './oidc.js';
+import { pendingAdmin, registerAdminHandoffs } from './admin-handoffs.js';
 
 const derive = promisify(scrypt);
 const randomToken = () => randomBytes(32).toString('hex');
@@ -90,6 +91,7 @@ async function verifyPassword(req, res, next) {
 }
 
 export default function registerAccounts(app) {
+  registerAdminHandoffs(app);
   const oidc = registerOidc(app, { startSession, address, invitation, randomToken, cookie });
   const open = { publicAccess: true };
   const throttle = rateLimit({
@@ -127,7 +129,8 @@ export default function registerAccounts(app) {
       linked: !!db.prepare('SELECT 1 FROM oidc_identities WHERE user_id=?').get(req.user.id),
       local: oidc.local,
     } : null;
-    return { user: req.user, tenant, users, invites, oidc: identity, ...spaceDirectory(req) };
+    return { user: req.user, tenant, users, invites, admin_handoff: pendingAdmin(req.user),
+      oidc: identity, ...spaceDirectory(req) };
   }, { optionalSession: true }));
 
   app.post('/api/invitations', route(req => {
@@ -176,6 +179,7 @@ export default function registerAccounts(app) {
     checkVersion(user, req.body.version);
     if (typeof req.body.active !== 'boolean') fail(400, '请指定账号状态');
     const active = Number(req.body.active);
+    if (active !== user.active) cancelInvalidTransfers(req, userId, active);
     db.prepare('UPDATE users SET active=?, version=version+1 WHERE id=?').run(active, userId);
     if (!active) {
       db.prepare('DELETE FROM sessions WHERE user_id=?').run(userId);

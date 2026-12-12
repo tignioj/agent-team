@@ -1,12 +1,13 @@
 import { db, audit } from './core.js';
 import { visibleResources } from './resource-access.js';
+import { maxQueryLength } from './retrieval.ts';
 
-export const maxQueryLength = 80;
+export { maxQueryLength };
 export const chunkSize = 800;
 
 // Offsets use UTF-16 units to match String.slice and browser selections. Give
 // each chunk a look-ahead so literal matches that straddle a boundary survive.
-function split(content) {
+export function split(content) {
   const chunks = [];
   for (let offset = 0; offset < content.length;) {
     let end = Math.min(offset + chunkSize, content.length);

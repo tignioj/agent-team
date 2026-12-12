@@ -30,3 +30,9 @@ export function getDocument(params, docId, withContent = false) {
   if (!row) fail(404, '文档不存在或不可见');
   return row;
 }
+
+export function indexStatus(params) {
+  return db.prepare(`SELECT count(*) FILTER (WHERE d.status='queued') AS queued,
+    count(*) FILTER (WHERE d.status='failed') AS failed
+    FROM document_versions d WHERE ${visible} AND d.status<>'ready'`).get(params);
+}

@@ -233,6 +233,8 @@ test('脚本错误包含退出码，服务异常不泄露内部信息，清理�
   assert.equal(instances.size, 1);
   db.prepare("UPDATE agent_runs SET status='running' WHERE id=?").run(latest.id);
   db.prepare('UPDATE sandbox_instances SET run_id=? WHERE id=?').run(latest.id, leases()[0].id);
+  const { recoverInterruptedRuns } = await import('../server/agent-activity.js');
+  recoverInterruptedRuns();
   const timer = startSandboxCleanup();
   clearInterval(timer);
   await cleanupSandboxes();

@@ -40,5 +40,25 @@
 }
 .panel > .agent-citations { padding: 18px 20px; }
 .agent-citations .row { flex-wrap: wrap; overflow-wrap: anywhere; }
+.citation-excerpt summary { color: var(--accent); cursor: pointer; }
+.citation-excerpt[open] { width: 100%; }
+.citation-excerpt p { margin: 6px 0; white-space: pre-wrap; line-height: 1.7; }
 .resource-table .badge + .badge { margin-left: 5px; }
 .agent-abilities .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.conversation.stack { gap: 10px; }
+.conversation-log { max-height: 48dvh; overflow: auto; border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+.conversation-bar, .conversation .row { flex-wrap: wrap; }
+.conversation-bar select { max-width: min(100%, 340px); flex: 1 1 185px; }
+.conversation-file { position: relative; overflow: hidden; cursor: pointer; }
+.conversation-file input[type=file] { position: absolute; opacity: 0; inset: 0; cursor: pointer; }
+.conversation-file:focus-within { outline: 2px solid var(--accent); }
+.conversation summary { color: var(--accent); font-weight: 550; cursor: pointer; padding: 6px 0; }
+.conversation .agent-text { max-height: 180px; overflow: auto; }
+.turn + .turn, .memory-row { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
+.memory-row { overflow-wrap: anywhere; }
+.memory-row p { white-space: pre-wrap; }
+.tool-settings .row { flex-wrap: wrap; }
+.tool-settings .list-item { overflow-wrap: anywhere; }
+.tool-arguments { overflow-wrap: anywhere; background: var(--bg); border-radius: 8px; padding: 10px 14px; }
+.tool-arguments dt { color: var(--muted); }
+.tool-arguments dd { margin: 0; font-weight: 550; }

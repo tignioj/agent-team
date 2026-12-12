@@ -2,6 +2,7 @@ import { audit, checkVersion, db, digest, fail, id, route, withSession } from '.
 import { activeMember } from './resource-access.js';
 import { abortRun, withRunSignal } from './agent-activity.js';
 import providers from './sandbox-providers.js';
+import { runWithFiles } from './sandbox-io.js';
 
 function available(tenant) {
   return tenant === process.env.SANDBOX_TENANT_ID ? providers.availableProviders() : [];
@@ -89,6 +90,7 @@ export async function executeScript(run, script, recheck) {
     signal.throwIfAborted();
     recheck();
     audit({ user: run.user, executor: 'worker' }, 'sandbox.execute', { ...run.event, detail: provider });
+    if (run.files) return runWithFiles(run, script, signal, recheck);
     try {
       return await providers.runScript(provider, lease.handle, script, signal);
     } catch {
@@ -105,6 +107,7 @@ export async function executeScript(run, script, recheck) {
 export function releaseSandbox(run, success) {
   const { lease } = run;
   if (!lease) return;
+  if (run.files) success = false; // Retire file jobs even after a successful run.
   // Model generation or authorization failed before any sandbox I/O.
   // Preserve the original expiry for an existing, untouched instance.
   if (!lease.started) {
@@ -148,10 +151,7 @@ function scheduleCleanup() {
 }
 
 export function startSandboxCleanup() {
-  // Single-instance deployment. After a restart no previous execution can resume.
-  db.exec(`UPDATE agent_runs SET status='failed', finished_at=CURRENT_TIMESTAMP
-    WHERE status='running' AND id IN (SELECT run_id FROM sandbox_instances);
-    UPDATE sandbox_instances SET run_id=NULL, session_key=NULL;`);
+  db.exec('UPDATE sandbox_instances SET run_id=NULL, session_key=NULL');
   scheduleCleanup();
   return setInterval(scheduleCleanup, 15000).unref();
 }

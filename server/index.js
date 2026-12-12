@@ -5,9 +5,10 @@ import { createApp } from './app.js';
 import { startSourceSync } from './connectors.js';
 import { processNextJob } from './resources.js';
 import { startSandboxCleanup } from './sandbox.js';
+import { recoverInterruptedRuns } from './agent-activity.js';
+import { expireToolCalls } from './tools.js';
 
 const app = createApp();
-startSourceSync();
 const host = process.env.HOST || '127.0.0.1';
 const port = Number(process.env.PORT || 3100);
 if (process.argv.includes('--dev')) {
@@ -16,7 +17,7 @@ if (process.argv.includes('--dev')) {
     root: resolve('client'),
     server: {
       middlewareMode: true,
-      fs: { allow: [resolve('client'), resolve('node_modules')] },
+      fs: { allow: [resolve('client'), resolve('shared'), resolve('node_modules')] },
     },
   });
   app.use(vite.middlewares);
@@ -28,9 +29,15 @@ if (process.argv.includes('--dev')) {
   }));
 }
 
-app.listen(port, host, () => {
+const server = app.listen(port, host, () => {
+  recoverInterruptedRuns();
+  expireToolCalls();
+  setInterval(() => {
+    try { expireToolCalls(); } catch (error) { console.error('清理过期工具请求失败', error); }
+  }, 60000).unref();
   startSandboxCleanup();
-  console.log('同域已启动 http://' + host + ':' + port);
+  startSourceSync();
+  console.log('同域已启动 http://' + host + ':' + server.address().port);
 });
 // A worker owns a separate connection to the same SQLite file. An in-memory
 // database is process-local, so keep its development queue on this connection.

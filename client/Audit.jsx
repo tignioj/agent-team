@@ -1,14 +1,23 @@
 import React, { useEffect, useState } from 'react';
 import { ScrollText } from 'lucide-react';
 import { api, Empty, formatTime, PageHeader, roleNames } from './ui.jsx';
+import Operations from './Operations.jsx';
 
 const operations = {
   'chat.create': '创建群聊', 'chat.update': '编辑群聊', 'chat.access': '调整群内 Agent 权限', 'chat.message': '发送群消息',
-  'sandbox.configure': '配置空间沙箱', 'sandbox.execute': '执行沙箱脚本',
+  'sandbox.configure': '配置空间沙箱', 'sandbox.execute': '执行沙箱脚本', 'sandbox.save': '保存沙箱产物',
+  'database.restore': '从备份恢复数据库',
+  'admin.nominate': '发起企业管理交接', 'admin.cancel': '撤销企业管理交接',
+  'admin.reject': '拒绝企业管理交接', 'admin.accept': '接受企业管理交接',
   'oidc.provision': '单点登录加入企业', 'oidc.link': '绑定企业身份',
   'skill.create': '创建技能', 'skill.update': '更新技能', 'skill.enable': '启用技能', 'skill.disable': '停用技能',
   'agent.model': '调用模型', 'agent.start': '启动 Agent', 'agent.complete': '完成 Agent 任务', 'agent.failed': 'Agent 任务失败',
-  'agent.stop': '停止 Agent 任务',
+  'agent.stop': '停止 Agent 任务', 'agent.interrupted': '服务重启中断任务',
+  'memory.change': '维护记忆', 'conversation.create': '创建对话', 'conversation.delete': '删除对话',
+  'chat.task': '更新群任务', 'chat.transfer': '移交群主',
+  'skill.share': '分享技能', 'skill.offer': '处理技能邀请',
+  'tool.call': '外部工具调用', 'tool.configure': '调整工具状态',
+  'tool.reconcile': '核对外部写入',
   'agent.policy': '调整运行策略', 'app.deploy': '部署应用', 'app.rollback': '回滚应用',
   'app.stop': '停止应用', 'app.query': '查询应用', 'source.create': '接入数据源', 'source.start': '开始同步',
   'source.schedule': '设置定时同步', 'source.unschedule': '停止定时同步', 'agent.limits': '调整 Agent 能力上限',
@@ -21,13 +30,14 @@ const operations = {
   'space.create': '创建空间', 'space.rename': '重命名空间', 'member.add': '添加空间成员',
   'member.role': '调整成员角色', 'member.remove': '移除成员', 'member.leave': '退出空间',
   'transfer.request': '发起转让', 'transfer.accept': '接受转让', 'transfer.reject': '拒绝转让',
-  'transfer.cancel': '取消转让', 'hub.create': '创建共享空间', 'hub.dissolve': '解散共享空间',
+  'transfer.cancel': '取消转让', 'transfer.recovery': '发起应急交接',
+  'hub.create': '创建共享空间', 'hub.dissolve': '解散共享空间',
   'hub.apply': '申请加入', 'hub.invite': '邀请空间', 'hub.approve': '批准加入', 'hub.reject': '拒绝加入',
   'hub.accept': '接受空间邀请', 'hub.decline': '拒绝空间邀请', 'hub.cancel': '撤销申请或邀请',
   'hub.leave': '退出共享空间', 'hub.remove': '移除参与空间', 'resource.create': '创建资源',
   'resource.list': '查询资源目录', 'resource.read': '查看资源', 'resource.update': '更新资源',
   'resource.download': '下载资源', 'resource.acl': '调整成员资源权限', 'grant.create': '发布共享授权',
-  'grant.update': '修改共享授权', 'grant.revoke': '撤回共享授权', 'draft.submit': '提交修订',
+  'grant.update': '修改共享授权', 'grant.revoke': '撤回共享授权', 'draft.submit': '提交修订', 'draft.compare': '对照修订',
   'draft.approve': '通过修订', 'draft.reject': '拒绝修订', 'export.queue': '提交导出',
   'export.ready': '完成导出', 'export.cancel': '取消导出', 'export.download': '下载导出文件',
   'kb.delete': '删除知识库', 'document.create': '新增文档', 'document.update': '更新文档',
@@ -108,6 +118,7 @@ export default function AuditPage({ data, space }) {
 
   return <>
     <PageHeader title="审计日志" description="按时间查看成员操作、授权结果和资源访问路径。" />
+    {(all || canManage) && <Operations key={all ? 'tenant' : space.id} tenant={all} {...{ space, data }} />}
     <div className="panel">
       <div className="toolbar">
         {!!data.user.is_admin && space && <select aria-label="审计范围" value={all ? 'tenant' : 'space'}

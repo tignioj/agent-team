@@ -1,0 +1,70 @@
+import { db, fail } from './core.js';
+import { visibleResources } from './resource-access.js';
+import { agentLimits, policy, resolveSource } from './agent-config.js';
+import { readableInputs } from './evidence.js';
+import { space } from './chat-access.js';
+
+const select = `SELECT m.id, m.user_id, u.name, m.content, m.created_at, m.reply, m.use_sandbox,
+  m.inputs, m.lineage, m.reply_to, m.run_id, r.agent_id, r.agent_version FROM chat_messages m
+  JOIN users u ON u.id=m.user_id LEFT JOIN agent_runs r ON r.id=m.run_id WHERE m.chat_id=?`;
+
+// Only call after chatFor has authorized membership. Cache for one SQLite
+// snapshot. Quoting stores a pointer, never a permanent copy of a reply.
+export function messagesFor(req, visible) {
+  const path = space(req);
+  const { chatId } = req.params;
+  const { user } = req;
+  visible ??= new Map(visibleResources(user, path, null, '', 'agent').map(a => [a.id, a]));
+  const evidence = new Map(), rows = new Map();
+  const find = db.prepare(select + ' AND m.id=?');
+  function read(row) {
+    if (rows.has(row.id)) return rows.get(row.id);
+    const { agent_id, agent_version, inputs, lineage, reply, use_sandbox, run_id, reply_to, ...fields } = row;
+    const agent = visible.get(agent_id);
+    const direct = JSON.parse(inputs);
+    const { agents = [], inputs: prior = [] } = JSON.parse(lineage);
+    const references = readableInputs(user, path, direct, evidence);
+    const upstream = readableInputs(user, path, prior, evidence);
+    const restricted = !!(reply && !agent) || !references || !upstream || agents.some(id => !visible.has(id));
+    const message = { ...fields, use_sandbox: !!use_sandbox, restricted, content: restricted ? '' : row.content,
+      ...(!restricted && references.length && { references }),
+      ...(!restricted && upstream.length && { upstream }),
+      name: reply ? agent?.name ?? 'Agent' : row.name, agent_id: reply && agent ? agent.id : null,
+      target_name: !reply && agent_id ? agent?.name ?? 'Agent' : null };
+    const guard = { agents: [...new Set([...agents, ...(reply ? [agent_id] : [])])], inputs: [...direct, ...prior] };
+    const record = { message, guard, direct, prior, reply_to, run_id, agent_version,
+      context: { author: message.name, content: message.content.slice(0, 4000).toWellFormed() } };
+    rows.set(row.id, record);
+    return record;
+  }
+  function get(id) {
+    if (!Number.isSafeInteger(id) || id < 1) fail(400, '请选择有效消息');
+    const row = rows.get(id) ?? find.get(chatId, id);
+    if (!row) fail(404, '群消息不存在');
+    return row.message ? row : read(row);
+  }
+  function requireMessage(id, forModel = false) {
+    const record = get(id);
+    if (record.message.restricted) fail(403, '无法访问引用的群消息或其来源');
+    const { inputs, agents } = record.guard;
+    if (inputs.length > 72 || agents.length > 12) fail(409, '引用链过长，请从原始提问开始');
+    if (forModel && (record.message.use_sandbox ||
+      agents.some(key => !agentLimits(user.tenant_id, key).allow_model) ||
+      inputs.some(input => !policy(user.tenant_id, resolveSource(user, path, input).space).allow_model))) {
+      fail(403, '引用资料未允许发送至模型');
+    }
+    return record;
+  }
+  function page(before, limit) {
+    const list = db.prepare(select + ' AND m.id<? ORDER BY m.id DESC LIMIT ?').all(chatId, before, limit + 1);
+    const messages = list.slice(0, limit).reverse().map(row => {
+      const { message, reply_to } = read(row);
+      if (!reply_to || message.restricted) return message;
+      const quote = get(reply_to).message;
+      return { ...message, quote: quote.restricted ? { restricted: true } :
+        { id: quote.id, name: quote.name, content: quote.content.slice(0, 140).toWellFormed() } };
+    });
+    return { messages, more: list.length > limit };
+  }
+  return { get, requireMessage, page };
+}

@@ -1,9 +1,23 @@
+import { interruptRuns } from './recovery.js';
 import { audit, db, fail, route, withSession } from './core.js';
 import { activeMember, visibleResources } from './resource-access.js';
 
 // Only live external operations need an abort signal. The database is the source
 // of truth for whether another step or a final write is still allowed.
 const inflight = new Map();
+
+// Run once after the single server instance has bound its port. A previous
+// process cannot resume a provider request. Keep its usage, never replay it.
+export function recoverInterruptedRuns() {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    interruptRuns(db);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
 
 export function abortRun(runId) {
   inflight.get(runId)?.abort();
@@ -42,6 +56,7 @@ export function bookRequest(run, scope, step) {
     }
   }
   db.prepare('INSERT INTO agent_model_calls (run_id,step) VALUES (?,?)').run(run.key, step);
+  db.prepare('UPDATE agent_runs SET stage=? WHERE id=?').run(step, run.key);
   audit({ user: run.user, executor: 'worker' }, 'agent.model', { ...run.event,
     detail: step === 'plan' ? '提取检索词' : run.sandbox ? '生成 Python 脚本' : '整理已授权资料' });
 }

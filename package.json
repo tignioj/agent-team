@@ -2,24 +2,38 @@
   "name": "agent-team",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24.0.0" },
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "scripts": {
     "dev": "node --watch server/index.js --dev",
     "build": "vite build client --outDir ../dist --emptyOutDir",
     "prestart": "npm run build",
     "start": "node server/index.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "test:browser": "npm run build && node --test test/browser/*.test.js",
+    "eval:retrieval": "node --test test/retrieval-eval.test.js",
+    "bench:workspace": "node scripts/benchmark.js",
+    "tools:check": "node scripts/check-tools.js",
+    "db:backup": "node scripts/database.js backup",
+    "db:verify": "node scripts/database.js verify",
+    "db:restore": "node scripts/database.js restore",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "express": "^5.1.0",
     "express-rate-limit": "^8.2.1",
+    "fflate": "^0.8.4",
     "lucide-react": "^0.563.0",
     "marked": "^18.4.1",
     "openid-client": "^6.9.1",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.2.1",
     "react-dom": "^19.2.1"
   },
   "devDependencies": {
+    "playwright": "1.63.0",
+    "typescript": "^5.9.3",
     "vite": "^7.2.2"
   }
 }

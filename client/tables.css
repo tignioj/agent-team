@@ -1,0 +1,19 @@
+.table-insight.stack { margin: 12px 18px; padding: 16px; border: 1px solid var(--line); border-radius: 11px; gap: 14px; }
+.agent-result .table-insight.stack { margin: 0; }
+.table-insight .row { flex-wrap: wrap; }
+.table-insight .btn[aria-pressed=true] { color: var(--accent); border-color: #9bcfc0; background: #eefbf6; }
+.table-insight select { padding: 4px 6px; }
+.table-insight :is(td, th) { max-width: 320px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.data-chart { display: grid; gap: 10px; padding: 6px 1px; }
+.data-bar { display: grid; grid-template-columns: minmax(0, 19%) minmax(0, 1fr) minmax(42px, 18%); gap: 12px; align-items: center; font-size: 13px; }
+.data-bar > span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.data-bar > span:last-child { font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }
+.data-bar > div { position: relative; height: 18px; background: #f3f6f5; border-radius: 3px; }
+.data-bar i, .data-bar b { position: absolute; top: 0; bottom: 0; }
+.data-bar i { background: #7e9f94; width: 1px; }
+.data-bar b { border-radius: 3px; background: #12856a; }
+.data-bar b.negative { background: #c4743e; }
+@media (max-width: 600px) {
+  .table-insight.stack { padding: 10px; margin: 10px; }
+  .data-bar { gap: 7px; }
+}

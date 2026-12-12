@@ -1,20 +1,27 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BookOpen, Bot, Box, ChevronRight, History, Play, Plus, ShieldCheck } from 'lucide-react';
-import { api, Confirm, formatTime, Modal } from './ui.jsx';
+import { api, Confirm, formatTime } from './ui.jsx';
 import Report from './Report.jsx';
+import { Citations } from './Citations.jsx';
+import { SkillBindings } from './SkillBindings.jsx';
+import { AgentTools, ToolBindings } from './Tools.jsx';
+import { useConversation } from './Conversations.jsx';
+import { indexWarning } from '../shared/evidence.ts';
 import { providerName } from './Sandbox.jsx';
+import { SandboxOutput, useSandboxFiles } from './SandboxFiles.jsx';
 import './agents.css';
 
 const outputLabels = { preview: '仅预览', file: '静态报告', app: '动态应用' };
 const engines = { local: '本地摘录', model: '模型生成' };
 const statuses = { completed: '已完成', failed: '失败', running: '运行中', stopped: '已停止' };
+const stages = { plan: '提取关键词', search: '检索资料', generate: '模型生成', sandbox: '沙箱执行' };
 const keyFor = source => source.id + '/' + (source.shared_id ?? '');
 
 export function AgentFields({ context, resource }) {
   const original = resource?.agent?.config;
   const [options, setOptions] = useState(null);
   const [error, setError] = useState('');
-  const [config, setConfig] = useState(original ?? { engine: 'local', instructions: '', outputs: [], sources: [], skill: null, max_results: 5 });
+  const [config, setConfig] = useState(original ?? { engine: 'local', instructions: '', outputs: [], sources: [], skill: null, max_results: 5, search_mode: 'hybrid' });
   const change = values => setConfig(c => ({ ...c, ...values }));
   useEffect(() => {
     let active = true;
@@ -35,12 +42,10 @@ export function AgentFields({ context, resource }) {
   if (error) return <p className="error">{error}</p>;
   if (!options) return <p className="muted">正在加载可用能力…</p>;
   const missing = config.sources.filter(item => !options.sources.some(s => keyFor(s) === keyFor(item)));
-  const currentSkill = options.skills.find(s => s.id === config.skill?.id);
-  const oldSkill = config.skill && currentSkill?.revision !== config.skill.revision;
   const canScript = options.sandbox && resource?.limits?.allow_script !== false;
   const scriptsOnly = canScript && !config.sources.length;
   const localScript = scriptsOnly && config.engine === 'local';
-  const saved = scriptsOnly ? { ...config, outputs: [], skill: localScript ? null : config.skill } : config;
+  const saved = localScript ? { ...config, skill: null, skills: undefined } : config;
   return <>
     <input type="hidden" name="agent" value={JSON.stringify(saved)} />
     <div className="form-grid">
@@ -50,13 +55,9 @@ export function AgentFields({ context, resource }) {
           <option value="model" disabled={!options.model || !options.policy.allow_model}>模型生成{!options.model ? '（未配置）' : !options.policy.allow_model ? '（策略未开启）' : ''}</option>
         </select>
       </label>
-      {!localScript && <label className="field">输出技能<select value={config.skill ? JSON.stringify(config.skill) : ''}
-        onChange={e => change({ skill: e.target.value ? JSON.parse(e.target.value) : null })}>
-        <option value="">默认 · 分段摘录</option>
-        {oldSkill && <option value={JSON.stringify(config.skill)}>{currentSkill?.name ?? '技能不可用'} · v{config.skill.revision}</option>}
-        {options.skills.map(s => <option key={s.id} value={JSON.stringify({ id: s.id, revision: s.revision })}>{s.name} · v{s.revision}</option>)}
-      </select></label>}
     </div>
+    {!localScript && <SkillBindings {...{ options, config, change }} />}
+    <ToolBindings tools={options.tools} selected={config.tools} change={change} />
     {config.engine === 'model' && <label className="field">模型指令<textarea maxLength={4000} rows={3}
       value={config.instructions} onChange={e => change({ instructions: e.target.value })} placeholder="说明任务目标、输出要求和缺少证据时的处理方式" /></label>}
     {canScript && <div className="sandbox-notes">
@@ -87,53 +88,21 @@ export function AgentFields({ context, resource }) {
         </div>;
       })}
     </section>
-    {!scriptsOnly && <><div className="row between agent-bounds">
+    <div className="row between agent-bounds">
       <div className="stack"><strong>允许生成</strong><div className="row">
         {['file', 'app'].map(kind => <label className="row" key={kind}>
           <input type="checkbox" checked={config.outputs.includes(kind)} onChange={e =>
             change({ outputs: e.target.checked ? [...config.outputs, kind] : config.outputs.filter(v => v !== kind) })} />
           {outputLabels[kind]}</label>)}
       </div></div>
+      {!scriptsOnly && <><label className="field">检索方式<select value={config.search_mode ?? 'exact'} onChange={e => change({ search_mode: e.target.value })}>
+        <option value="exact">精确匹配</option><option value="hybrid">组合检索</option>
+      </select></label>
       <label className="field">最多引用数<input type="number" min="1" max="12" required value={config.max_results || ''}
-        onChange={e => change({ max_results: Number(e.target.value) })} /></label>
+        onChange={e => change({ max_results: Number(e.target.value) })} /></label></>}
     </div>
-    <p className="muted small-text">仅能读取所选知识库。实际引用数受空间上限约束。生成应用后仍需空间所有者手动部署。</p></>}
+    <p className="muted small-text">产物受空间策略和 Agent 上限约束。{canScript && '独立文件分析需预览后手动保存。'}生成应用后仍需空间所有者手动部署。</p>
   </>;
-}
-
-function Original({ reference, spaceId, close }) {
-  const [doc, setDoc] = useState(null);
-  const [error, setError] = useState('');
-  const mark = useRef(null);
-  useEffect(() => {
-    let active = true;
-    const q = new URLSearchParams({ space_id: spaceId, version: reference.version });
-    if (reference.shared_id) q.set('shared_id', reference.shared_id);
-    api('/resources/' + reference.kb_id + '/documents/' + reference.document_id + '?' + q)
-      .then(d => { if (active) setDoc(d); }).catch(err => { if (active) setError(err.message); });
-    return () => { active = false; };
-  }, [reference, spaceId]);
-  useEffect(() => { mark.current?.scrollIntoView({ block: 'center' }); }, [doc]);
-  const at = reference.offset;
-  return <Modal title={reference.name + ' · v' + reference.version} wide onClose={close}>
-    {error && <p className="error">{error}</p>}
-    {doc && <pre className="agent-text">{doc.content.slice(0, at)}<mark ref={mark}>
-      {doc.content.slice(at, at + reference.length)}</mark>{doc.content.slice(at + reference.length)}</pre>}
-  </Modal>;
-}
-
-export function Citations({ references, spaceId }) {
-  const [reference, setReference] = useState(null);
-  if (!references?.length) return null;
-  return <div className="agent-citations">
-    <strong>资料来源</strong>
-    {references.map((ref, i) => <div className="row between" key={i}>
-      <span>[{i + 1}] {ref.name} · 知识库 v{ref.version} · 修订 {ref.revision}</span>
-      {ref.can_read ? <button className="text-btn" onClick={() => setReference(ref)}>定位原文</button>
-        : <span className="muted small-text">仅限片段</span>}
-    </div>)}
-    {reference && <Original reference={reference} spaceId={spaceId} close={() => setReference(null)} />}
-  </div>;
 }
 
 export default function AgentConsole({ resource, context, space, history, openArtifact }) {
@@ -150,6 +119,40 @@ export default function AgentConsole({ resource, context, space, history, openAr
   const path = '/resources/' + resource.id + '/runs';
   const query = String(new URLSearchParams(context));
   const ready = !!agent && !agent.blocked && resource.can_run && !history;
+  const [question, setQuestion] = useState({ q: '', task: '' });
+  const clear = () => { setResult(null); setError(''); setOutput('preview'); setQuestion({ q: '', task: '' }); };
+  const conversation = useConversation({ resource, context, space, ready: ready && !sandbox, busy, reset: clear,
+    reuse: turn => setQuestion({ q: turn.keywords, task: turn.question }) });
+  const sharedOutput = !sandbox && !conversation.privateRun;
+  const files = useSandboxFiles({ context, resource, sandbox: ready && sandbox, busy });
+  useEffect(() => { if (conversation.privateRun) setOutput('preview'); }, [conversation.privateRun]);
+  useEffect(() => { if (!ready) clear(); }, [ready]);
+  useEffect(() => {
+    if (!result?.preview_ms) return;
+    const timer = setTimeout(() => { setResult(null); setError('临时预览已过期'); }, result.preview_ms);
+    return () => clearTimeout(timer);
+  }, [result]);
+  useEffect(() => {
+    if (!ready || !result?.preview_ms) return;
+    const controller = new AbortController();
+    const validate = () => {
+      if (document.hidden) return;
+      api(path + '/' + result.id + '/preview?' + query, { signal: controller.signal }).catch(() => {
+        if (!controller.signal.aborted) {
+          setResult(null);
+          setError('临时预览已过期或无法复核资料权限，已关闭预览。');
+        }
+      });
+    };
+    validate();
+    const timer = setInterval(validate, 30000);
+    document.addEventListener('visibilitychange', validate);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', validate);
+    };
+  }, [resource, result, ready, path, query]);
   useEffect(() => {
     if (!ready) return;
     let active = true, timer;
@@ -167,23 +170,31 @@ export default function AgentConsole({ resource, context, space, history, openAr
   }, [path, query, ready, busy, stopping]);
   async function execute(event) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || (sandbox ? files.disabled : conversation.disabled)) return;
     const values = Object.fromEntries(new FormData(event.currentTarget));
     const confirmation = event.currentTarget.elements.namedItem('confirm');
     if (confirmation) confirmation.checked = false;
+    const fileConfirm = event.currentTarget.elements.namedItem('file_confirm');
+    if (fileConfirm) fileConfirm.checked = false;
     setError('');
     setBusy(true);
     setResult(null);
     try {
       const response = await api(path, { method: 'POST', body: {
         ...context, q: values.q, task: values.task, confirm_model: values.confirm === 'on',
-        ...(sandbox ? { use_sandbox: true, sandbox_version: agent.sandbox.version, session_id: session ?? undefined }
-          : { output, name: values.name }),
+        ...(sandbox ? { use_sandbox: true, sandbox_version: agent.sandbox.version,
+          ...(files.single ? { file_job: { ...files.spec, confirm: values.file_confirm === 'on' } } : { session_id: session ?? undefined }) }
+          : { ...conversation.payload, output: sharedOutput ? output : 'preview', name: values.name }),
         version: resource.version,
       } });
       if (response.session_id) setSession(response.session_id);
-      setResult(response);
-    } catch (err) { setError(err.message); }
+      if (!sandbox) await conversation.sent();
+      if (response.conversation) setQuestion({ q: '', task: '' });
+      else setResult(response);
+    } catch (err) {
+      setError(err.message);
+      if (!sandbox && [403, 404, 409].includes(err.status)) conversation.refresh();
+    }
     finally { setBusy(false); }
   }
   return <div className="agent-board stack">
@@ -194,26 +205,30 @@ export default function AgentConsole({ resource, context, space, history, openAr
       {agent.sources ? agent.sources.map((s, i) =>
         <span className="badge" key={i}><BookOpen size={14} />{s.name} · v{s.version} · {s.mode === 'read' ? '上下文' : '片段'}</span>)
         : <span className="badge"><BookOpen size={14} />{agent.sources_count} 个知识库</span>}
-      {agent.skill && <span className="badge">{agent.skill.name} · v{agent.skill.revision}</span>}
-      {!!agent.sources_count && <span className="badge"><ShieldCheck size={14} />最多 {agent.max_results} 条引用</span>}
+      {agent.skills?.map((s, i) => <span className="badge" key={i}>{s.name} · v{s.revision}</span>)}
+      {!!agent.sources_count && <span className="badge"><ShieldCheck size={14} />{agent.search_mode === 'hybrid' ? '组合检索' : '精确匹配'} · 最多 {agent.max_results} 条引用</span>}
       {agent.outputs.map(kind => <span className="badge" key={kind}>{outputLabels[kind]}</span>)}
     </div>}
     {!ready ? <p className="muted">{history ? '历史版本仅供查看。' : !agent
       ? '此版本尚未配置能力。请由来源空间的编辑者绑定知识库。' : agent.blocked || '当前身份没有运行权限。'}</p> : <>
+      <AgentTools {...{ resource, context, busy }} useResult={!sandbox && !conversation.privateRun && conversation.useTool} />
       {agent.sandbox && !!agent.sources_count && <div className="tabs">
         {[false, true].map(mode => <button type="button" key={String(mode)} disabled={busy}
           className={scriptMode === mode ? 'active' : ''} onClick={() => {
             setScriptMode(mode); setResult(null); setError('');
           }}>{mode ? '沙箱执行' : '知识库问答'}</button>)}
       </div>}
+      {!sandbox && indexWarning(agent.index) && <p role="status" className="muted">{indexWarning(agent.index)}</p>}
+      {!sandbox && conversation.panel}
       <form key={sandbox ? 'sandbox' : 'knowledge'} className="agent-run stack" onSubmit={execute}>
         {sandbox ? <>
-          <div className="row between sandbox-heading">
+          {files.panel}
+          {!files.single && <><div className="row between sandbox-heading">
             <strong>Python 3 · {session ? '会话 ' + session.slice(0, 8) : '新会话'}</strong>
             {session && <button className="btn small" type="button" disabled={busy}
               onClick={e => { e.currentTarget.form.reset(); setSession(null); setResult(null); setError(''); }}><Plus />新会话</button>}
           </div>
-          <p className="muted small-text">仅在此会话中使用临时文件。空闲 {agent.sandbox.idle_minutes} 分钟后自动清理。脚本不会读取绑定的知识库。</p>
+          <p className="muted small-text">仅在此会话中使用临时文件。空闲 {agent.sandbox.idle_minutes} 分钟后自动清理。脚本不会读取绑定的知识库。</p></>}
           {agent.engine === 'local' ? <label className="field">Python 脚本
             <textarea name="task" className="sandbox-code" spellCheck={false} rows={6}
               required maxLength={8000} placeholder="print(sum(range(1, 101)))" />
@@ -223,24 +238,27 @@ export default function AgentConsole({ resource, context, space, history, openAr
             <label className="row"><input name="confirm" type="checkbox" required disabled={busy} />允许将任务发送至模型，并在沙箱中执行模型生成的脚本</label>
           </>}
         </> : agent.engine === 'local'
-          ? <label className="field">检索关键词<input name="q" required maxLength={80} placeholder="输入资料中出现的词语，例如「保修期」" /></label>
+          ? <label className="field">检索关键词<input name="q" required maxLength={80} value={question.q} disabled={busy}
+              onChange={e => setQuestion({ ...question, q: e.target.value })} placeholder="输入资料中出现的词语，例如「保修期」" /></label>
           : <>
-          <label className="field">任务说明<textarea name="task" required maxLength={1000} rows={3} placeholder="根据资料，说明不同产品的保修政策。" /></label>
-          <label className="field">检索关键词（可选）<input name="q" maxLength={80} placeholder="留空时由模型提取最多 3 个检索词" /></label>
-          <label className="row"><input name="confirm" type="checkbox" required disabled={busy} />允许将本次任务和命中资料发送至部署方配置的模型服务</label>
+          <label className="field">任务说明<textarea name="task" required maxLength={1000} rows={3} value={question.task}
+            disabled={busy} onChange={e => setQuestion({ ...question, task: e.target.value })} placeholder="根据资料，说明不同产品的保修政策。" /></label>
+          <label className="field">检索关键词（可选）<input name="q" maxLength={80} value={question.q} disabled={busy}
+            onChange={e => setQuestion({ ...question, q: e.target.value })} placeholder="留空时由模型提取最多 3 个检索词" /></label>
+          <label className="row"><input name="confirm" type="checkbox" required disabled={busy} />允许将本次任务、命中资料{conversation.privateRun && '、对话上下文及所选的记忆、附件或工具结果'}发送至部署方配置的模型服务</label>
         </>}
         <div className="agent-output row">
-          {!sandbox && <label className="field">输出方式<select value={output} onChange={e => setOutput(e.target.value)}>
+          {sharedOutput && <label className="field">输出方式<select value={output} onChange={e => setOutput(e.target.value)}>
             <option value="preview">仅预览</option>
             {space.role !== 'viewer' && agent.outputs.map(kind => <option key={kind} value={kind}>{outputLabels[kind]}</option>)}
           </select></label>}
-          {!sandbox && output !== 'preview' && <label className="field">保存到「{space.name}」<input name="name" maxLength={80} required placeholder="产物名称" /></label>}
-          <button className="btn primary" disabled={busy}><Play />{busy ? '正在运行…' : sandbox ? '在沙箱执行' : '运行 Agent'}</button>
+          {sharedOutput && output !== 'preview' && <label className="field">保存到「{space.name}」<input name="name" maxLength={80} required placeholder="产物名称" /></label>}
+          <button className="btn primary" disabled={busy || (sandbox ? files.disabled : conversation.disabled)}><Play />{busy ? '正在运行…' : sandbox ? '在沙箱执行' : '运行 Agent'}</button>
         </div>
-        {!sandbox && output !== 'preview' && <p className="muted small-text">仅保存有引用的结果。空间成员需同时拥有来源资料的相应权限才能查看。{output === 'app' && '应用由所有者另行部署。'}</p>}
+        {sharedOutput && output !== 'preview' && <p className="muted small-text">仅保存有引用的结果。空间成员需同时拥有来源资料的相应权限才能查看。{output === 'app' && '应用由所有者另行部署。'}</p>}
       </form>
       {runs.filter(row => row.status === 'running').map(row => <div key={row.id} className="row between">
-        <span className="muted small-text">运行中 · {formatTime(row.created_at)} · {row.id.slice(0, 8)}</span>
+        <span className="muted small-text">{stages[row.stage] ?? '运行中'} · {formatTime(row.created_at)} · {row.id.slice(0, 8)}</span>
         <button className="btn small" onClick={() => setStopping(row)}>停止任务</button>
       </div>)}
       {stopping && <Confirm title="停止任务" confirmLabel="停止任务" onClose={() => setStopping(null)}
@@ -253,7 +271,10 @@ export default function AgentConsole({ resource, context, space, history, openAr
             查看「{result.artifact.name}」<ChevronRight size={16} /></button>}
         </div>
         {result.terms && <p className="muted small-text">本次检索词 · {result.terms.join('、')}</p>}
-        {result.session_id ? <pre className="sandbox-output">{result.answer}</pre> : <Report content={result.answer} />}
+        {!!result.preview_ms && !result.file && <small className="muted">本次预览最多保留 {result.preview_ms / 60000} 分钟。</small>}
+        {result.warnings?.map(warning => <p className="muted" key={warning} role="status">{warning}</p>)}
+        {result.file ? <SandboxOutput key={result.id} {...{ result, resource, space, context, openArtifact }} />
+          : result.exit_code != null ? <pre className="sandbox-output">{result.answer}</pre> : <Report content={result.answer} />}
         <Citations references={result.references} spaceId={context.space_id} />
       </section>}
       {!!runs.length && <details className="run-history">
@@ -262,7 +283,8 @@ export default function AgentConsole({ resource, context, space, history, openAr
           <span>{formatTime(row.created_at)} · {row.use_sandbox ? '沙箱执行' : engines[row.engine] + ' · ' + row.hits + ' 条引用'}
             {row.engine === 'model' && ' · ' + row.model_calls + ' 次请求'}
             {row.tokens != null && ' · 已报告 ' + row.tokens + ' tokens'}</span>
-          <span className={'badge ' + (row.status === 'failed' ? 'red' : row.status === 'completed' ? 'green' : 'orange')}>{statuses[row.status]}</span>
+          <span className={'badge ' + (row.status === 'failed' ? 'red' : row.status === 'completed' ? 'green' : 'orange')}>
+            {row.interrupted ? '服务重启中断' : statuses[row.status]}</span>
         </div>)}
       </details>}
     </>}

@@ -51,6 +51,49 @@ function firstTable(lines) {
   return {};
 }
 
+// Delimited text must form one complete rectangular table. Quoted fields
+// can contain escaped quotes, commas and line breaks. Never evaluate formulas.
+function delimited(content, separator) {
+  const rows = [];
+  let row = [], value = '', quoted = false, ended = false;
+  for (let i = 0; i <= content.length; i++) {
+    const c = content[i];
+    if (quoted) {
+      if (c === '"' && content[i + 1] === '"') { value += '"'; i++; }
+      else if (c === '"') { quoted = false; ended = true; }
+      else if (c === undefined) return { issue: 'shape' };
+      else value += c;
+      continue;
+    }
+    if (c === separator || c === '\n' || c === undefined) {
+      row.push(value);
+      value = '';
+      ended = false;
+      if (row.length > 16) return { issue: 'limit' };
+      if (c === separator) continue;
+      if (row.length < 2 || (rows.length && row.length !== rows[0].length)) return { issue: 'shape' };
+      if (!rows.length && row.some(v => v.length > 120 || !v.trim())) return { issue: 'shape' };
+      rows.push(row);
+      if (rows.length > 1001) return { issue: 'limit' };
+      row = [];
+    } else if (ended) return { issue: 'shape' };
+    else if (c === '"' && !value) quoted = true;
+    else if (c === '"') return { issue: 'shape' };
+    else value += c;
+  }
+  return rows.length > 1 ? { columns: rows[0], rows: rows.slice(1) } : {};
+}
+
+function tableFor(content) {
+  const normalized = content.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+  const lines = normalized.split('\n');
+  const markdown = firstTable(lines);
+  if (markdown.columns || markdown.issue || lines.length < 2) return markdown;
+  const separator = lines[0].includes('\t') ? '\t' : ',';
+  if (!lines[0].includes(separator)) return {};
+  return delimited(normalized, separator);
+}
+
 // Fixed scale avoids rounding totals. Identifiers with leading zeros and
 // mixed units stay text. Blank cells sort last and do not contribute.
 function decimal(value) {
@@ -92,7 +135,7 @@ function search(input) {
   const { content, q, section, offset } = input;
   const lines = content.split(/\r\n?|\n/);
   const needle = q.toLowerCase();
-  const table = firstTable(lines);
+  const table = tableFor(content);
   if (input.view === 'table') return dashboard(table, input, needle);
   const sections = [];
   const matches = [];
@@ -133,4 +176,4 @@ function start() {
   }).listen(8080, '127.0.0.1');
 }
 
-module.exports = { start, search };
+module.exports = { start, search, tableFor, decimal };

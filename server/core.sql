@@ -23,6 +23,24 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS sessions_by_user ON sessions(user_id);
 
+CREATE TABLE IF NOT EXISTS admin_handoffs (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL UNIQUE REFERENCES tenants(id),
+  from_user_id TEXT NOT NULL,
+  to_user_id TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  CHECK(from_user_id<>to_user_id),
+  FOREIGN KEY (tenant_id,from_user_id) REFERENCES users(tenant_id,id),
+  FOREIGN KEY (tenant_id,to_user_id) REFERENCES users(tenant_id,id)
+) STRICT;
+
+CREATE TRIGGER IF NOT EXISTS invalidate_admin_handoff AFTER UPDATE OF active,is_admin,version ON users
+WHEN old.active<>new.active OR old.is_admin<>new.is_admin OR old.version<>new.version
+BEGIN
+  DELETE FROM admin_handoffs WHERE tenant_id=new.tenant_id AND (from_user_id=new.id OR to_user_id=new.id);
+END;
+
 CREATE TABLE IF NOT EXISTS invitations (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL REFERENCES tenants(id),

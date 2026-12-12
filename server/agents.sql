@@ -51,8 +51,9 @@ CREATE TABLE IF NOT EXISTS agent_policies (
   FOREIGN KEY (tenant_id, space_id) REFERENCES spaces(tenant_id, id)
 ) STRICT;
 
--- A shared run counts against both spaces. No search queries, prompts or responses
--- are kept in history. An explicit output is a separate, permissioned resource.
+-- A shared run counts against both spaces. This usage table has no queries,
+-- prompts or answers. Saved conversations, group messages and artifacts
+-- have their own storage, retention and authorization rules.
 CREATE TABLE IF NOT EXISTS agent_runs (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -140,3 +141,25 @@ CREATE TABLE IF NOT EXISTS artifact_citations (
   FOREIGN KEY (tenant_id, output_id, kb_id, document_id)
     REFERENCES artifact_inputs(tenant_id, output_id, kb_id, document_id)
 ) STRICT;
+
+-- A targeted, one-time copy offer. Both memberships must still be the
+-- same ones that existed when the offer was made.
+CREATE TABLE IF NOT EXISTS skill_offers (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  hub_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  source_version INTEGER NOT NULL,
+  target_version INTEGER NOT NULL,
+  skill_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  expires_at TEXT NOT NULL DEFAULT (datetime('now','+7 days')),
+  FOREIGN KEY (tenant_id,hub_id,source_id) REFERENCES participation(tenant_id,hub_id,space_id),
+  FOREIGN KEY (tenant_id,hub_id,target_id) REFERENCES participation(tenant_id,hub_id,space_id),
+  FOREIGN KEY (tenant_id,skill_id,revision) REFERENCES skill_versions(tenant_id,skill_id,revision)
+) STRICT;
+CREATE INDEX IF NOT EXISTS skill_offers_target ON skill_offers(tenant_id,target_id);
+CREATE INDEX IF NOT EXISTS skill_offers_source ON skill_offers(tenant_id,source_id);
+CREATE TRIGGER IF NOT EXISTS cancel_skill_offers AFTER UPDATE OF enabled ON skills
+WHEN NEW.enabled=0 BEGIN DELETE FROM skill_offers WHERE skill_id=NEW.id; END;

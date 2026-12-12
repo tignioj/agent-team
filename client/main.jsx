@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Building2, Check, ChevronDown, CircleAlert, FolderClosed, Library, LogOut, Menu,
@@ -8,10 +8,23 @@ import './style.css';
 import { api, Avatar, Empty, Form, Logo, Modal, roleNames, setActingUser } from './ui.jsx';
 import { SignIn, UsersPage } from './Accounts.jsx';
 import { HubsPage, MembersPage } from './Governance.jsx';
-import Skills from './Skills.jsx';
-import Chats from './Chats.jsx';
 import Resources from './Resources.jsx';
-import AuditPage from './Audit.jsx';
+
+const Skills = lazy(() => import('./Skills.jsx'));
+const Chats = lazy(() => import('./Chats.jsx'));
+const AuditPage = lazy(() => import('./Audit.jsx'));
+
+class Section extends React.Component {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (this.state.failed) return <div className="panel"><Empty icon={CircleAlert} title="页面加载失败"
+      description="请检查连接后重新加载页面。">
+      <button className="btn" onClick={() => location.reload()}>重新加载</button>
+    </Empty></div>;
+    return <Suspense fallback={<p role="status" className="muted">正在加载页面…</p>}>{this.props.children}</Suspense>;
+  }
+}
 
 const navigation = [
   ['resources', '资源库', Library], ['chats', '群聊', MessagesSquare], ['skills', '技能与配额', Puzzle], ['members', '空间成员', Users],
@@ -23,6 +36,7 @@ function Workspace({ data, refresh, notify }) {
   const [spaceId, setSpaceId] = useState(() => localStorage.getItem('space:' + user.id));
   const [section, setSection] = useState('resources');
   const [sharedId, setSharedId] = useState('');
+  const [destination, setDestination] = useState(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [newSpace, setNewSpace] = useState(false);
   const [switcher, setSwitcher] = useState(false);
@@ -36,6 +50,8 @@ function Workspace({ data, refresh, notify }) {
   const approvals = space?.role === 'owner' && data.participation.filter(row =>
     (row.status === 'invited' && row.space_id === space.id) ||
     (row.status === 'pending' && data.hubs.some(h => h.id === row.hub_id && h.host_space_id === space.id))).length;
+  const handoffs = data.transfers.filter(t => t.recovery_by && t.to_user_id === user.id).length +
+    Number(data.admin_handoff?.to_user_id === user.id);
 
   useEffect(() => {
     if (location.hash !== '#oidc=failed') return;
@@ -55,9 +71,10 @@ function Workspace({ data, refresh, notify }) {
     };
   }, []);
 
-  function navigate(page, hubId = '') {
+  function navigate(page, hubId = '', resourceId = null) {
     setSection(page);
     setSharedId(hubId);
+    setDestination(resourceId);
     setMobileNav(false);
     setSwitcher(false);
   }
@@ -118,6 +135,7 @@ function Workspace({ data, refresh, notify }) {
             <button className={current === key ? 'nav-item active' : 'nav-item'} onClick={() => navigate(key)}>
               <Icon size={18} />{label}
               {key === 'hubs' && approvals > 0 && <span className="badge green">{approvals}</span>}
+              {key === 'users' && handoffs > 0 && <span className="badge green">{handoffs}</span>}
             </button>
           </React.Fragment>)}
       </nav>
@@ -140,18 +158,21 @@ function Workspace({ data, refresh, notify }) {
         </div>
       </header>
       <div className="content" key={space?.id}>
+        <Section key={current}>
         {current === 'resources' && (space ?
-          <Resources key={activeSharedId} {...common} sharedId={activeSharedId} setSharedId={setSharedId} openHubs={() => navigate('hubs')} /> :
+          <Resources key={activeSharedId} {...common} initialId={!activeSharedId && destination} sharedId={activeSharedId}
+            setSharedId={hubId => { setSharedId(hubId); setDestination(null); }} openHubs={() => navigate('hubs')} /> :
           <div className="panel onboarding"><Empty icon={FolderClosed} title="创建你的第一个空间"
             description="空间用于管理团队成员、资源和共享权限。你也可以请空间管理员将你添加到已有空间。">
             <button className="btn primary" onClick={openSpaceForm}><Plus />新建空间</button>
           </Empty></div>)}
-        {current === 'chats' && <Chats {...common} />}
-        {current === 'skills' && <Skills {...common} />}
+        {current === 'chats' && <Chats {...common} openArtifact={id => navigate('resources', '', id)} />}
+        {current === 'skills' && <Skills key={space.role} {...common} />}
         {current === 'members' && <MembersPage {...common} />}
         {current === 'hubs' && <HubsPage {...common} />}
         {current === 'users' && <UsersPage {...common} />}
         {current === 'audit' && <AuditPage {...common} />}
+        </Section>
       </div>
     </main>
     {newSpace && <Modal title="新建空间" onClose={() => setNewSpace(false)}>

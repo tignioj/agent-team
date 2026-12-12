@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { backup, DatabaseSync } from 'node:sqlite';
+import { stat, readFile, writeFile, copyFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { instance } from './instance.js';
+import { setup } from './helpers.js';
+
+const { processNextIndex } = await import('../server/indexing.js');
+const run = promisify(execFile);
+const cli = (path, ...args) => run(process.execPath, ['scripts/database.js', ...args], { env: { DB_PATH: path } });
+
+test('在线备份含 WAL，恢复到新库保留版本、有效权限、审计与索引，隔离旧凭证和外部任务', async t => {
+  const { db, call, request } = await setup(t);
+  const start = await instance(t);
+  const original = start.path + '.live';
+  const file = start.path + '.backup';
+  const login = { email: 'restore@example.test', password: 'test-only-1234' };
+  const owner = await request(null, 'POST', '/register', { name: '所有者', tenant: '恢复测试', ...login });
+  const { tenant } = await call(owner.cookie, 'GET', '/session');
+  const post = (path, data) => call(owner.cookie, 'POST', path, data);
+  const invite = await post('/invitations', { email: 'member@example.test' });
+  const other = { email: 'member@example.test', password: login.password };
+  const editor = await call(null, 'POST', '/invitations/accept', { name: '协作者', token: invite.token, ...other });
+  await post('/invitations', { email: 'pending@example.test' });
+  const { id: space_id } = await post('/spaces', { name: '测试' });
+  const scope = { space_id };
+  const root = '/spaces/' + space_id;
+  await post(root + '/members', { user_id: editor.id, role: 'editor' });
+  const create = (kind, agent) => post('/resources', { ...scope, kind, name: kind, content: '原简介', agent });
+  const kb = await create('kb');
+  const path = '/resources/' + kb.id;
+  await post(path + '/documents', { ...scope, version: 1, name: '保修.md', content: '保修两年' });
+  while (processNextIndex()) {}
+  await call(owner.cookie, 'PUT', path + '/members/' + editor.id, { access: 'none', version: 0 });
+  await call(owner.cookie, 'PUT', root + '/agent-policy', { version: 0, allow_model: true });
+  const app = await create('app');
+  const agent = await create('agent', { sources: [{ id: kb.id, version: 2 }], outputs: ['file'] });
+  const info = [tenant.id, space_id];
+  db.prepare("INSERT INTO app_deployments(id,tenant_id,space_id,resource_id,version,state) VALUES('legacy',?,?,?,1,'active')").run(...info, app.id);
+  db.prepare("INSERT INTO sandbox_settings VALUES(?,?,1,'docker',5)").run(...info);
+  db.prepare("INSERT INTO sandbox_instances(id,tenant_id,space_id,provider,handle,expires_at) VALUES('old',?,?,'docker','legacy',1)").run(...info);
+  db.prepare("INSERT INTO agent_tools VALUES(?,?,'notify','abc',1,1)").run(...info);
+  db.prepare(`INSERT INTO data_connections(id,tenant_id,resource_id,source_key,source_ref,share,expires_at)
+    VALUES('conn',?,?,'source','ref',0,?)`).run(tenant.id, kb.id, Date.now()+600000);
+  db.prepare("INSERT INTO source_schedules VALUES('plan',?,?,'conn',?,60,?,0)").run(tenant.id, kb.id, owner.data.id, Date.now()+500000);
+  const run = await post('/resources/' + agent.id + '/runs', { ...scope, version: 1, q: '保修' });
+  const spaceVersion = db.prepare('SELECT version FROM spaces WHERE id=?').get(space_id).version;
+  await post(root + '/transfer', { version: spaceVersion, to_user_id: editor.id });
+  db.prepare("UPDATE agent_runs SET status='running',finished_at=NULL WHERE id=?").run(run.id);
+  for (const status of ['pending','running']) {
+    db.prepare(`INSERT INTO tool_calls(id,tenant_id,space_id,agent_id,agent_version,user_id,tool_id,definition,tool_version,request_key,mode,status,arguments)
+      VALUES(?,?,?,?,1,?,'notify','abc',1,?,'write',?,'{}')`).run(status, ...info, agent.id, owner.data.id, status, status);
+  }
+  await backup(db, original);
+  const live = new DatabaseSync(original);
+  try {
+    live.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
+    live.prepare("INSERT INTO audit_events(tenant_id,executor,action,result) VALUES(?,'worker','test.wal','allowed')").run(tenant.id);
+    assert.ok((await stat(original + '-wal')).size > 0);
+    await cli(original, 'backup', file);
+    assert.equal((await stat(file)).mode & 0o777, 0o600);
+    const bytes = await readFile(file);
+    await cli(original, 'verify', file);
+    await cli(original, 'restore', file, start.path);
+    assert.equal((await stat(start.path)).mode & 0o777, 0o600);
+    await assert.rejects(cli(original, 'restore', file, original), /已存在/);
+    await assert.rejects(cli(original, 'backup', file), /已存在/);
+    assert.ok((await readFile(file)).equals(bytes));
+    assert.equal(live.prepare('SELECT count(*) AS n FROM sessions').get().n, 2);
+    assert.equal(live.prepare('SELECT count(*) AS n FROM app_deployments').get().n, 1);
+    assert.equal(live.prepare('SELECT pending_owner_id FROM spaces WHERE id=?').get(space_id).pending_owner_id, editor.id);
+  } finally { live.close(); }
+  const fresh = new DatabaseSync(start.path, { readOnly: true });
+  try {
+    for (const table of ['sessions','invitations','mcp_tokens','source_schedules','app_deployments','sandbox_instances']) {
+      assert.equal(fresh.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0, table);
+    }
+    assert.equal(fresh.prepare("SELECT count(*) AS n FROM audit_events WHERE action IN ('test.wal','database.restore','agent.interrupted')").get().n, 3);
+    assert.equal(fresh.prepare('SELECT provider FROM sandbox_settings').get().provider, null);
+    assert.equal(fresh.prepare('SELECT expires_at FROM data_connections').get().expires_at, null);
+    assert.equal(fresh.prepare('SELECT enabled FROM agent_tools').get().enabled, 0);
+    assert.equal(fresh.prepare('SELECT allow_model FROM agent_policies').get().allow_model, 0);
+    const restored = fresh.prepare('SELECT * FROM spaces WHERE id=?').get(space_id);
+    assert.equal(restored.pending_owner_id, null);
+    assert.equal(restored.recovery_by, null);
+    assert.equal(restored.owner_id, owner.data.id);
+    assert.equal(restored.version, spaceVersion + 2);
+    assert.deepEqual(fresh.prepare('SELECT status,arguments FROM tool_calls ORDER BY id').all().map(x => [x.status,x.arguments]),
+      [['cancelled',null],['uncertain',null]]);
+    assert.deepEqual(fresh.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally { fresh.close(); }
+  const base = await start() + '/api';
+  async function signin(body) {
+    const response = await fetch(base + '/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    assert.equal(response.status, 200);
+    return response.headers.get('set-cookie').split(';')[0];
+  }
+  const query = '?space_id=' + space_id;
+  const get = (cookie, url) => fetch(base + path + url, { headers: { Cookie: cookie } });
+  assert.equal((await get(owner.cookie, query)).status, 401);
+  const cookie = await signin(login);
+  assert.equal((await (await get(cookie, query)).json()).version, 2);
+  const result = await (await get(cookie, '/documents/search' + query + '&q=保修两年')).json();
+  assert.equal(result.results[0].name, '保修.md');
+  assert.equal((await get(await signin(other), query)).status, 403);
+});
+
+test('拒绝空库、非数据库、辅助文件冲突和损坏的全文索引，不留下半成品', async t => {
+  const { db } = await setup(t);
+  const { path } = await instance(t);
+  const file = path + '.bad';
+  await writeFile(file, 'invalid');
+  await assert.rejects(cli(file, 'restore', file, path));
+  await assert.rejects(stat(path), { code: 'ENOENT' });
+  await writeFile(file, '');
+  await assert.rejects(cli(file, 'verify', file));
+  await backup(db, file);
+  await writeFile(path + '-wal', 'existing');
+  await assert.rejects(cli(file, 'backup', path), /已存在/);
+  const invalid = file + '.index';
+  await copyFile(file, invalid);
+  const connection = new DatabaseSync(invalid);
+  connection.exec("INSERT INTO document_search(rowid,body) VALUES(999999,'不属于任何文档的额外索引')");
+  connection.close();
+  await assert.rejects(cli(file, 'verify', invalid));
+  await assert.rejects(cli(file, 'restore', invalid, path + '.second'));
+  await assert.rejects(stat(path + '.second'), { code: 'ENOENT' });
+});

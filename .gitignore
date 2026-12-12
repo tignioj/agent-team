@@ -1,6 +1,8 @@
 node_modules/
 dist/
 data/
+backups/
+.agent-team-snapshot-*/
 .env
 *.sqlite*
 *.db

@@ -1,8 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Box, Download, Gauge, History, LockKeyhole, Pencil, Plus, Puzzle, RotateCcw, ShieldCheck } from 'lucide-react';
+import { Box, Download, Gauge, History, LockKeyhole, Pencil, Plus, Puzzle, RotateCcw, ShieldCheck, Wrench } from 'lucide-react';
 import { api, Confirm, Empty, Form, formatTime, Modal, PageHeader } from './ui.jsx';
 import AgentActivity from './AgentActivity.jsx';
 import Sandbox from './Sandbox.jsx';
+import Changes from './Changes.jsx';
+import { SkillTrial } from './SkillBindings.jsx';
+import SkillOffers from './SkillOffers.jsx';
+import { ToolSettings } from './Tools.jsx';
 import './agents.css';
 import './skill-versions.css';
 
@@ -43,6 +47,7 @@ function Policy({ policy, usage, owner, save, path, notify }) {
 
 function SkillForm({ item, close, save }) {
   const [instructions, setInstructions] = useState(item?.instructions ?? '');
+  const [format, setFormat] = useState(item?.format ?? 'extract');
   const [error, setError] = useState('');
   async function importFile(event) {
     const file = event.target.files[0];
@@ -58,7 +63,7 @@ function SkillForm({ item, close, save }) {
   return <Modal title={item ? '更新技能 · ' + item.name : '新建技能'} wide onClose={close}>
     <Form submitLabel={item ? '保存新版本' : '创建技能'} onCancel={close} onSave={save}>
       {!item && <label className="field">技能名称<input name="name" maxLength={48} placeholder="例如，售后政策对照" required autoFocus /></label>}
-      <label className="field">输出格式<select name="format" defaultValue={item?.format}>
+      <label className="field">输出格式<select name="format" value={format} onChange={e => setFormat(e.target.value)}>
         {Object.entries(formats).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label>
       <label className="field">导入 SKILL.md（可选）<input type="file" accept=".md" onChange={importFile} /></label>
@@ -66,7 +71,8 @@ function SkillForm({ item, close, save }) {
       <label className="field">技能说明与模型指令<textarea name="instructions" rows={7} required maxLength={8000}
         placeholder="例如，提取保修期限、适用范围和例外情况，逐项注明来源。"
         value={instructions} onChange={e => setInstructions(e.target.value)} /></label>
-      <p className="muted small-text">本地引擎仅应用所选格式。模型引擎还会读取指令。技能不执行脚本，也不能增加访问权限。已有 Agent 保持原绑定版本。</p>
+      <p className="muted small-text">用 {'{{产品}}'} 一类占位符声明参数，最多 8 个，绑定 Agent 时填写。模型引擎读取指令，本地引擎只应用格式。请勿填写密钥。</p>
+      <SkillTrial text={instructions} format={format} />
     </Form>
   </Modal>;
 }
@@ -127,6 +133,11 @@ function HistoryDialog({ item, path, close, manage, restore }) {
           </div>
           <p className="muted small-text">{version.author} · {formatTime(version.created_at)}</p>
           <pre key={version.revision}>{version.instructions}</pre>
+          {version !== latest && <details open>
+            <summary>对比 v{version.revision} → v{latest.revision} · {formats[version.format]} → {formats[latest.format]}</summary>
+            <Changes before={version.instructions} after={latest.instructions} />
+          </details>}
+          <SkillTrial key={'trial-' + version.revision} text={version.instructions} format={version.format} />
         </div>
       </div>
       <p className="muted small-text">导出文件仅包含技能说明与模型指令。重新导入时，请单独选择输出格式。</p>
@@ -158,8 +169,9 @@ export default function Skills({ space, notify, data }) {
   const path = '/spaces/' + space.id;
   const owner = space.role === 'owner';
   const manage = owner || space.role === 'admin';
-  const readOnly = tab === 'skills' ? !manage : !owner;
-  const description = tab === 'sandbox' ? '为本空间的 Agent 设置脚本执行环境和空闲清理时间。' : tab === 'policy'
+  const readOnly = tab === 'tools' ? false : tab === 'skills' ? !manage : !owner;
+  const description = tab === 'tools' ? '管理本空间可用的工具、外部写入审批和调用记录。'
+    : tab === 'sandbox' ? '为本空间的 Agent 设置脚本执行环境和空闲清理时间。' : tab === 'policy'
     ? (owner ? '管理本空间的运行任务、执行权限和用量上限。' : '可停止自己在本空间发起的任务。运行策略由空间所有者设置。')
     : manage ? '管理技能版本，供本空间的 Agent 按需绑定。'
       : space.role === 'viewer' ? '访客可以查看技能名称、输出格式和启停状态。'
@@ -182,14 +194,17 @@ export default function Skills({ space, notify, data }) {
   return <>
     <PageHeader title="技能与配额" description={description}>
       {readOnly && <span className="badge skill-readonly"><LockKeyhole size={13} />{tab === 'policy' ? '策略只读' : '只读'}</span>}
+      {manage && tab === 'skills' && <button className="btn" onClick={() => setDialog({ type: 'offers' })}>跨空间分享</button>}
       {manage && tab === 'skills' && <button className="btn primary" onClick={() => setDialog({ type: 'edit' })}><Plus />新建技能</button>}
     </PageHeader>
     <div className="tabs">
       <button className={tab === 'skills' ? 'active' : ''} onClick={() => setTab('skills')}><Puzzle size={16} /> 技能库</button>
       <button className={tab === 'policy' ? 'active' : ''} onClick={() => setTab('policy')}><Gauge size={16} /> 资源控制</button>
       <button className={tab === 'sandbox' ? 'active' : ''} onClick={() => setTab('sandbox')}><Box size={16} /> 沙箱</button>
+      {space.role !== 'viewer' && <button className={tab === 'tools' ? 'active' : ''} onClick={() => setTab('tools')}><Wrench size={16} /> 工具与审批</button>}
     </div>
-    {tab === 'sandbox' ? <Sandbox {...{ path, data, notify }} /> : error ? <p className="error">{error}</p> : settings && (tab === 'policy'
+    {tab === 'tools' && space.role !== 'viewer' ? <ToolSettings {...{ path, space, notify }} />
+      : tab === 'sandbox' ? <Sandbox {...{ path, data, notify }} /> : error ? <p className="error">{error}</p> : settings && (tab === 'policy'
       ? <div className={owner ? '' : 'policy-view'}><Policy key={space.id + space.role} {...settings} {...{ owner, path, notify }}
           save={body => save('/agent-policy', 'PUT', body, '运行策略已更新')} /></div>
       : <div className="panel">
@@ -206,6 +221,8 @@ export default function Skills({ space, notify, data }) {
           </div>
         </div>)}
       </div>)}
+    {dialog?.type === 'offers' && manage && <SkillOffers {...{ path, items, owner, close }}
+      imported={() => { close(); setRevision(n => n + 1); notify('已导入副本，请核对后启用'); }} />}
     {dialog?.type === 'edit' && manage && <SkillForm {...{ item, close }} save={values =>
       save('/skills' + (item ? '/' + item.id : ''), item ? 'PUT' : 'POST', { ...values, version: item?.version }, '技能已保存')} />}
     {dialog?.type === 'history' && space.role !== 'viewer' && <HistoryDialog {...{ item, close, path, manage }}

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Code2, Eye } from 'lucide-react';
-import { lexer } from 'marked';
+import { markdown } from '../shared/evidence.ts';
 import './report.css';
 
 function citations(text) {
@@ -59,12 +59,9 @@ function render(tokens, depth = 0) {
 }
 
 function preview(content) {
-  // GFM can expand sparse rows to the full width of a very wide header.
-  const lines = content.split(/\r\n?|\n/);
-  const widthLimit = Math.min(128, 20000 / lines.length);
-  if (lines.length > 4000 || lines.some(line => line.split('|').length > widthLimit)) return null;
   try {
-    return render(lexer(content, { gfm: true, breaks: true }));
+    const tokens = markdown(content);
+    return tokens && render(tokens);
   } catch {
     return null;
   }

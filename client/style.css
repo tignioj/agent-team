@@ -12,6 +12,7 @@
   -webkit-font-smoothing: antialiased;
 }
 * { box-sizing: border-box; }
+.grant-impact.stack { border: 1px solid var(--line); border-radius: 10px; padding: 14px; gap: 5px; background: var(--bg); }
 body, h1, h2, h3, p, pre { margin: 0; }
 h1 { font-size: 25px; line-height: 1.35; font-weight: 650; letter-spacing: -.6px; overflow-wrap: anywhere; }
 h2 { font-size: 18px; }
@@ -209,6 +210,9 @@ tbody tr:hover { background: #fbfdfc; }
 .resource-permissions { white-space: normal; min-width: 140px; max-width: 245px; }
 .draft-subject { padding: 14px 20px; overflow-wrap: anywhere; }
 .draft-content { max-height: 45dvh; overflow: auto; }
+.review-message { padding: 16px 20px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.review-message .row { flex-wrap: wrap; }
+.review-message p { margin: 0; white-space: pre-wrap; }
 .toolbar.kb-overview { padding: 0; gap: 12px 18px; }
 .kb-overview > label { color: var(--muted); min-width: 0; }
 .kb-overview select { color: var(--ink); max-width: min(315px, 100%); }
@@ -278,3 +282,9 @@ tbody tr:hover { background: #fbfdfc; }
   .toolbar.between { gap: 14px; }
   .list-item { padding: 14px; }
 }
+.text-comparison { border-radius: 8px; border: 1px solid var(--line); max-height: 36dvh; overflow: auto; }
+.text-comparison + form { margin-top: 16px; }
+.text-comparison > div { display: grid; grid-template-columns: 22px minmax(0,1fr); padding: 4px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.text-comparison .added { background: #e3f7ee; color: #095342; }
+.text-comparison .removed { background: #ffedeb; color: #922c23; }
+.text-btn.red-text { color: #b42318; }

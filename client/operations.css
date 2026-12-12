@@ -1,0 +1,6 @@
+.operations { margin-bottom: 16px; }
+.operations dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); gap: 10px; padding: 0 18px; margin: 0; }
+.operations dl div { background: var(--bg); border-radius: 9px; padding: 12px; }
+.operations dt { font-size: 12px; color: var(--muted); }
+.operations dd { font-size: 19px; font-weight: 600; margin: 6px 0 0; font-variant-numeric: tabular-nums; }
+.operations p { margin: 14px 20px; }

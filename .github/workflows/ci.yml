@@ -1,0 +1,26 @@
+name: Check
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: docker pull node:24-bookworm-slim && docker pull python:3.13-slim-bookworm
+      - run: npm test
+        env:
+          APP_DOCKER_TEST: '1'
+          SANDBOX_DOCKER_TEST: '1'
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm run test:browser
+        env:
+          SANDBOX_DOCKER_TEST: '1'

@@ -126,6 +126,10 @@ test('共享 Agent 与派生报告通过当前空间和同一共享空间逐次�
   const grant = { shared_id: hub.id, access: 'read', resource_version: 1 };
   const agent = await create('agent', '共享助手', config);
   const path = '/resources/' + agent.id;
+  const review = await call(owner.cookie, 'POST', path + '/grants/preview', { ...grant, can_run: true });
+  assert.equal(review.selected, 3);
+  assert.equal(review.runnable, 0);
+  await call(member.cookie, 'POST', path + '/grants/preview', { ...grant, can_run: true }, 403);
   await call(owner.cookie, 'POST', path + '/grants', { ...grant, can_run: true });
   const run = status => call(member.cookie, 'POST', path + '/runs',
     { ...shared, version: 1, q: '保修期', name: '共享结果', output: 'file' }, status);
@@ -154,9 +158,25 @@ test('共享 Agent 与派生报告通过当前空间和同一共享空间逐次�
   assert.equal(details.can_download, false);
   assert.equal(details.references[0].can_read, false);
   assert.equal(details.references[1].name, '基础.md');
+  assert.equal(details.references[1].snippet, result.references[1].snippet);
+  assert.doesNotMatch(JSON.stringify(details.references), /只在原文出现/);
   await change({ version: 3, can_download: true });
   const job = await call(member.cookie, 'POST', artifact + '/exports', here);
   while (processNextJob()) {}
+  const url = '/grants/' + kbGrant.id + '/preview';
+  await call(owner.cookie, 'POST', url, { version: 3, revoke: true }, 409);
+  for (const change of [{ revoke: true }, { resource_version: 2 }, { can_search: false }]) {
+    const impact = await call(owner.cookie, 'POST', url, { version: 4, ...change });
+    assert.equal(impact.agents.lost, 1);
+    assert.equal(impact.artifacts.lost, 2);
+    assert.equal(impact.downloads.lost, 1); // Only the local output allows download.
+    assert.doesNotMatch(JSON.stringify(impact), /共享结果|基础.md|共享助手/);
+  }
+  const overridden = await call(owner.cookie, 'POST', resource + '/grants/preview',
+    { ...grant, target_space_id: b.id, resource_version: 2 });
+  assert.equal(overridden.selected, 1);
+  assert.equal(overridden.agents.lost, 1);
+  assert.equal(overridden.artifacts.lost, 2);
   assert.equal(await call(member.cookie, 'GET', '/exports/' + job.id + '/download'), result.answer);
   await call(owner.cookie, 'PUT', docs + '/' + doc.id, { ...local, version: 3, ...first, scope: 'local' });
   await call(member.cookie, 'GET', '/exports/' + job.id + '/download', undefined, 403);
@@ -180,7 +200,8 @@ test('模型调用需明确授权，等待期间撤权不返回数据或创建�
     received();
     await wait;
     if (requests.length === 3) return res.writeHead(500).end('provider-secret');
-    res.end(JSON.stringify({ choices: [{ message: { content: '归纳政策 [1]' } }] }));
+    const content = requests.length === 4 ? '归纳政策 [99]' : requests.length > 4 ? '未给出依据' : '归纳政策 [1]';
+    res.end(JSON.stringify({ choices: [{ message: { content } }] }));
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => { release(); server.close(); });
@@ -205,7 +226,10 @@ test('模型调用需明确授权，等待期间撤权不返回数据或创建�
   await pending;
   assert.equal(db.prepare("SELECT count(*) AS n FROM resources WHERE tenant_id=? AND kind='file'").get(owner.tenant_id).n, 0);
   await call(owner.cookie, 'PUT', acl, { access: 'inherit', version: 1 });
-  assert.equal((await run()).answer, '归纳政策 [1]');
+  const report = await run();
+  assert.equal(report.answer, '归纳政策 [1]');
+  assert.deepEqual(report.references.map(r => r.cited), [true, false]);
+  assert.equal(db.prepare('SELECT count(*) n FROM artifact_inputs WHERE output_id=?').get(report.artifact.id).n, 2);
   assert.equal(requests[0].authorization, 'Bearer provider-secret');
   assert.match(JSON.stringify(requests[0].body), /测试归纳/);
   assert.doesNotMatch(JSON.stringify(requests[0].body), /provider-secret|只在原文出现/);
@@ -213,6 +237,11 @@ test('模型调用需明确授权，等待期间撤权不返回数据或创建�
   const audit = await call(owner.cookie, 'GET', '/audit');
   assert.doesNotMatch(JSON.stringify(audit), /provider-secret|测试归纳|归纳政策/);
   assert.equal(audit.events.filter(row => row.action === 'agent.failed').length, 2);
+  assert.match(JSON.stringify(await run(424)), /无效的引用/);
+  assert.match(JSON.stringify(await run(424)), /未引用资料/);
+  const preview = await call(member.cookie, 'POST', path, { ...body, output: 'preview' });
+  assert.match(preview.warnings[0], /有待核实/);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM resources WHERE tenant_id=? AND kind='file'").get(owner.tenant_id).n, 1);
   assert.equal((await call(owner.cookie, 'GET', policy)).usage.running, 0);
 });
 

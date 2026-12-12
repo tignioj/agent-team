@@ -149,7 +149,7 @@ function Members({ space, data, users, refresh, notify }) {
             <span>正等待 {members.find(item => item.user_id === transfer.to_user_id)?.name || '接收人'} 确认接管空间</span>
             <button className="btn small" disabled={busy} onClick={() => respond('cancel', '已撤销转让')}>撤销转让</button>
           </> : <>
-            <span>空间所有者邀请你接管「{space.name}」</span>
+            <span>{transfer.recovery_by ? '企业管理员发起应急交接，邀请你接管' : '空间所有者邀请你接管'}「{space.name}」</span>
             <div className="row">
               <button className="btn small" disabled={busy} onClick={() => respond('reject', '已拒绝转让')}>拒绝</button>
               <button className="btn primary small" disabled={busy} onClick={() => respond('accept', '已接管空间')}>接受转让</button>

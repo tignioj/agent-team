@@ -1,6 +1,10 @@
 import { audit, checkVersion, db, fail, id, requiredText, route } from './core.js';
 import { activeMember, ownedResource, requireResource, visibleResources } from './resource-access.js';
 import { connectedSandbox } from './sandbox.js';
+import { indexStatus } from './document-access.js';
+import { registerOffers } from './skill-offers.js';
+import { selectable, validateTools } from './tool-config.js';
+import { bindings, parameters, renderSkill } from '../shared/skills.ts';
 
 const defaults = {
   version: 0, enabled: true, allow_model: false, allow_file: true, allow_app: true,
@@ -121,6 +125,7 @@ function saveSkill(req) {
   }
   const name = previous?.name ?? requiredText(body.name, '技能名称', 48);
   const instructions = requiredText(body.instructions, '技能说明', 8000);
+  if (parameters(instructions).length > 8) fail(400, '一个技能最多支持 8 个参数');
   if (!['extract', 'table', 'checklist'].includes(body.format)) fail(400, '请选择输出格式');
   const revision = (previous?.revision ?? 0) + 1;
   if (!previous) {
@@ -173,7 +178,8 @@ export function resolveSource(user, path, ref) {
 }
 
 function validateConfig(user, path, input, resourceId) {
-  checkKeys(input, ['engine', 'instructions', 'sources', 'skill', 'outputs', 'max_results']);
+  checkKeys(input, ['engine', 'instructions', 'sources', 'skill', 'skills', 'tools', 'outputs', 'max_results', 'search_mode']);
+  if (input.search_mode !== undefined && !['exact', 'hybrid'].includes(input.search_mode)) fail(400, '检索方式无效');
   const { engine = 'local', instructions = '', outputs = [], sources } = input;
   if (!['local', 'model'].includes(engine)) fail(400, '执行引擎无效');
   if (typeof instructions !== 'string' || instructions.length > 4000 || instructions.includes('\0')) fail(400, '任务指令无效');
@@ -184,7 +190,6 @@ function validateConfig(user, path, input, resourceId) {
   if (!sources.length) {
     if (!connectedSandbox(user.tenant_id, path.space_id)) fail(400, '请至少绑定一个知识库，或先接入沙箱');
     if (!agentLimits(user.tenant_id, resourceId).allow_script) fail(403, '此 Agent 已禁止执行脚本，请绑定知识库');
-    if (outputs.length) fail(400, '只执行脚本的 Agent 无法保存产物');
   }
   const refs = sources.map(item => {
     checkKeys(item, ['id', 'shared_id', 'version', 'mode']);
@@ -195,13 +200,24 @@ function validateConfig(user, path, input, resourceId) {
     return ref;
   });
   if (new Set(refs.map(r => r.id)).size !== refs.length) fail(400, '同一知识库只能绑定一个版本和访问路径');
-  let skill = null;
-  if (input.skill != null) {
-    checkKeys(input.skill, ['id', 'revision']);
-    skill = { id: requiredText(input.skill.id, '技能'), revision: integer(input.skill.revision, Number.MAX_SAFE_INTEGER) };
-    getSkill(user.tenant_id, path.space_id, skill);
+  if (input.skills !== undefined && (!Array.isArray(input.skills) || input.skill != null || input.skills.length > 4)) {
+    fail(400, '请按顺序绑定最多 4 个技能');
   }
-  return { engine, instructions, outputs: [...new Set(outputs)], sources: refs, skill,
+  const skills = bindings(input).map(ref => {
+    checkKeys(ref, ['id', 'revision', 'params']);
+    const binding = { id: requiredText(ref.id, '技能'), revision: integer(ref.revision, Number.MAX_SAFE_INTEGER) };
+    const skill = getSkill(user.tenant_id, path.space_id, binding);
+    try { renderSkill(skill.instructions, ref.params); }
+    catch (err) { fail(400, err.message); }
+    if (ref.params !== undefined) binding.params = ref.params;
+    return binding;
+  });
+  if (new Set(skills.map(s => s.id)).size !== skills.length) fail(400, '同一技能只能绑定一次');
+  const tools = validateTools(user, path, input.tools);
+  return { engine, instructions, outputs: [...new Set(outputs)], sources: refs,
+    ...(tools.length && { tools }),
+    ...(input.skills ? { skills } : { skill: skills[0] ?? null }),
+    ...(input.search_mode && { search_mode: input.search_mode }),
     max_results: integer(input.max_results ?? 5, ceilings.max_results) };
 }
 
@@ -225,8 +241,20 @@ export function executionScope(user, path, resource, config) {
   const caps = [...policies, limits];
   if (caps.some(p => !p.enabled)) fail(403, '空间所有者已暂停运行');
   if (!limits.allow_read && config.sources.some(s => s.mode === 'read')) fail(403, '当前策略不允许读取原文上下文');
-  const skill = getSkill(user.tenant_id, resource.space_id, config.skill);
+  const skills = bindings(config).map(ref => {
+    const row = getSkill(user.tenant_id, resource.space_id, ref);
+    // Legacy single bindings without parameter values keep literal instructions.
+    return { ...row, revision: ref.revision, instructions: ref.params ? renderSkill(row.instructions, ref.params) : row.instructions };
+  });
+  const skill = skills.length ? { ...skills.at(-1), instructions: skills.map(s => s.instructions).join('\n\n') } : null;
   const sources = config.sources.map(ref => resolveSource(user, path, ref));
+  const index = { queued: 0, failed: 0 };
+  for (const source of sources) {
+    const status = indexStatus({ tenant: user.tenant_id, resource: source.id,
+      version: source.version, shared: Number(!!source.path.shared_id) });
+    index.queued += status.queued;
+    index.failed += status.failed;
+  }
   if (config.engine === 'model') {
     if (caps.some(p => !p.allow_model) || sources.some(s => !policy(user.tenant_id, s.space).allow_model)) {
       fail(403, '相关空间或 Agent 未允许模型处理数据');
@@ -237,7 +265,7 @@ export function executionScope(user, path, resource, config) {
   const limit = Math.min(config.max_results, ...policies.map(p => p.max_results));
   const sandbox = !path.shared_id && limits.allow_script && connectedSandbox(user.tenant_id, path.space_id);
   if (!sources.length && !sandbox) fail(403, '此 Agent 需要本空间接入沙箱并允许执行脚本');
-  return { limits, spaces, policies, skill, sources, outputs, limit, sandbox };
+  return { limits, spaces, policies, skill, skills, sources, outputs, limit, sandbox, index };
 }
 
 export function agentDetails(user, path, resource, version) {
@@ -249,15 +277,21 @@ export function agentDetails(user, path, resource, version) {
   if (resource.can_run) {
     try {
       const scope = executionScope(user, path, resource, config);
+      options.index = scope.index;
+      options.search_mode = config.search_mode ?? 'exact';
       options.max_results = scope.limit;
       options.outputs = scope.outputs;
       if (scope.sandbox) options.sandbox = scope.sandbox;
+      if (!path.shared_id && config.tools?.length) options.tools = selectable(user, path, config).map(t => t.descriptor);
       options.sources = scope.sources.map(s => ({
         name: db.prepare('SELECT name FROM resource_versions WHERE tenant_id=? AND resource_id=? AND version=?')
           .get(user.tenant_id, s.id, s.version).name,
         mode: s.mode, version: s.version,
       }));
-      if (!path.shared_id && scope.skill) options.skill = { name: scope.skill.name, revision: config.skill.revision };
+      if (!path.shared_id && scope.skill) {
+        options.skills = scope.skills.map(({ name, revision }) => ({ name, revision }));
+        options.skill = options.skills.at(-1);
+      }
     } catch (error) {
       if (![403, 424].includes(error.status)) throw error;
       options.blocked = error.message;
@@ -279,6 +313,7 @@ function choices(req) {
         id, name, version, can_read, space_name, shared_id: hub.id, hub: hub.name,
       })));
   return { sources, skills: listSkills(req).filter(skill => skill.enabled), policy: policy(user.tenant_id, spaceId),
+    tools: selectable(user, { space_id: spaceId, shared_id: null }).map(t => t.descriptor),
     model: modelAvailable(user.tenant_id), sandbox: connectedSandbox(user.tenant_id, spaceId) };
 }
 
@@ -291,6 +326,7 @@ export default function registerAgentConfig(app) {
     return { policy: policy(req.user.tenant_id, req.params.spaceId), usage: usage(req.user, req.params.spaceId) };
   }));
   app.put(root + '/agent-policy', route(setPolicy));
+  registerOffers(app, root, saveSkill);
   app.get(root + '/skills', route(listSkills));
   app.get(root + '/skills/:skillId/versions', route(req => {
     membership(req, ['owner', 'admin', 'editor']);

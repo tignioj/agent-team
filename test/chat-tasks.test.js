@@ -1,0 +1,200 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { workspace, enableModel } from './workspace.js';
+
+async function group(t, prefix, models) {
+  const state = await workspace(t, prefix);
+  const { request, editor, owner, viewer, root, agent, create, local } = state;
+  const chats = root + '/chats';
+  const kb = await create('kb', '补充说明');
+  await request(owner, 'POST', '/resources/' + kb.id + '/documents', { ...local, name: '发票.md', content: '发票联络财务部', version: 1 });
+  const { processNextIndex } = await import('../server/indexing.js');
+  while (processNextIndex()) {}
+  const calls = models ? await enableModel(t, state, models) : [];
+  const report = await create('agent', '汇总助手', { sources: [{ id: kb.id, version: 2 }],
+    outputs: ['file'], engine: models ? 'model' : 'local' });
+  const data = { name: '售后核查', member_ids: [editor.id, viewer.id], agent_ids: [agent.id, report.id] };
+  const room = await request(owner, 'POST', chats, data);
+  const chat = chats + '/' + room.id;
+  const message = (actor, data, status) => request(actor, 'POST', chat + '/messages', data, status);
+  const source = await message(owner, { content: '核实售后条款，确认如何开票' });
+  const detail = actor => request(actor, 'GET', chat);
+  const plan = [{ agent_id: agent.id, version: 1, q: '保修', task: '查找政策' },
+    { agent_id: report.id, version: 1, q: '发票', task: '整理开票方式和政策' }];
+  const task = { title: '整理说明', assignee_id: editor.id, source_id: source.id, chat_version: 1 };
+  const start = (actor, values, status) => request(actor, 'POST', chat + '/tasks', { ...task, ...values }, status);
+  return { ...state, chat, chats, source, detail, report, calls, plan, message, start };
+}
+
+test('群消息只按明确选择进入模型，跨群引用失效，引用的上游权限不可绕过', async t => {
+  const { request, editor, owner, message, chats, detail, agent, source, report, calls, kb } =
+    await group(t, 'quote', () => '请确认 [1]');
+  const hidden = await request(owner, 'POST', chats, { name: '私有群' });
+  const row = await request(owner, 'POST', chats + '/' + hidden.id + '/messages', { content: '不应出现' });
+  await message(editor, { content: '讨论', reply_to: row.id }, 404);
+  await message(editor, { content: '保修', version: 1, agent_id: agent.id, reply_to: source.id });
+  const answer = (await detail(owner)).messages.at(-1);
+  assert.equal(answer.references[0].name, '政策.md');
+  const ask = { content: '开票说明', q: '发票', agent_id: report.id, version: 1, reply_to: answer.id, confirm_model: true };
+  await message(editor, ask);
+  assert.doesNotMatch(JSON.stringify(calls[0]), /保修期两年/);
+  await message(editor, { ...ask, include_quote: true });
+  assert.match(JSON.stringify(calls[1]), /保修期两年/);
+  await message(editor, { content: '引用', reply_to: answer.id });
+  assert.equal((await detail(editor)).messages.at(-1).quote.name, '售后助手');
+  await request(owner, 'PUT', '/resources/' + kb.id + '/members/' + editor.id, { access: 'none', version: 0 });
+  const rows = (await detail(editor)).messages;
+  assert.ok(rows.at(-1).restricted && rows.at(-2).restricted);
+  assert.equal(rows.at(-4).content, '请确认 [1]');
+  assert.doesNotMatch(JSON.stringify(rows), /保修期两年|政策.md/);
+  await message(editor, { content: '讨论', reply_to: answer.id }, 403);
+});
+
+test('按可见来源统计个人待办，撤权后不返回标题且允许发起人取消受限任务', async t => {
+  const { chat, chats, request, owner, editor, viewer, message, agent, kb, start, detail } = await group(t, 'assigned');
+  await message(editor, { content: '保修', agent_id: agent.id, version: 1 });
+  const source_id = (await detail(editor)).messages.at(-1).id;
+  const task = await start(editor, { source_id, assignee_id: editor.id, reviewer_id: owner.id });
+  const count = async who => (await request(who, 'GET', chats))[0].my_tasks;
+  assert.equal(await count(editor), 1);
+  assert.equal(await count(owner), undefined);
+  const inbox = () => request(editor, 'GET', chats + '/inbox');
+  assert.equal((await inbox()).items[0].id, task.id);
+  await request(viewer, 'GET', chats + '/inbox', undefined, 403);
+  await request(owner, 'PUT', '/resources/' + kb.id + '/members/' + editor.id, { version: 0, access: 'none' });
+  assert.equal(await count(editor), undefined);
+  assert.deepEqual(await inbox(), { items: [], next: null });
+  assert.deepEqual((await detail(editor)).tasks[0], { id: task.id, restricted: true, can_cancel: true, version: 1 });
+  const update = (who, status) => request(who, 'PUT', chat + '/tasks/' + task.id, { action: 'cancel', version: 1 }, status);
+  await update(viewer, 403);
+  await update(editor);
+  assert.equal((await detail(owner)).tasks[0].status, 'cancelled');
+  assert.deepEqual((await detail(editor)).tasks[0], { id: task.id, restricted: true });
+});
+
+test('指定验收人独立通过或退回，管理者须显式改派后才能接手', async t => {
+  const { request, owner, editor, viewer, start, chat, chats, detail, root } = await group(t, 'reviewer');
+  const member = (await request(owner, 'GET', root + '/members')).members.find(m => m.user_id === viewer.id);
+  await request(owner, 'PATCH', root + '/members/' + viewer.id, { version: member.version, role: 'editor' });
+  const task = await start(owner, { reviewer_id: viewer.id });
+  const update = (who, version, action, data, status) => request(who, 'PUT', chat + '/tasks/' + task.id,
+    { action, version, ...data }, status);
+  await update(editor, 1, 'submit', { content: '已有依据' });
+  assert.equal((await detail(owner)).tasks[0].review, false);
+  await update(owner, 2, 'approve', {}, 403);
+  await update(owner, 2, 'return', { note: '补充依据' }, 403);
+  const reviews = async who => (await request(who, 'GET', chats + '/inbox?filter=review')).items.map(t => t.id);
+  assert.deepEqual(await reviews(owner), []);
+  assert.deepEqual(await reviews(viewer), [task.id]);
+  await update(owner, 2, 'assign', { reviewer_id: owner.id });
+  assert.deepEqual(await reviews(owner), [task.id]);
+  assert.deepEqual(await reviews(viewer), []);
+  await update(viewer, 3, 'approve', {}, 403);
+  await update(owner, 3, 'approve');
+  assert.deepEqual(await reviews(owner), []);
+});
+
+test('跨群待办按本人分工筛选、分页，状态变化后旧游标失效', async t => {
+  const { request, owner, editor, start, chat, chats } = await group(t, 'inbox');
+  const other = await request(owner, 'POST', chats, { name: '复核群', member_ids: [editor.id] });
+  const path = chats + '/' + other.id;
+  const msg = await request(owner, 'POST', path + '/messages', { content: '确认事项' });
+  const review = await request(editor, 'POST', path + '/tasks', { source_id: msg.id, assignee_id: owner.id,
+    reviewer_id: editor.id, chat_version: 1, title: '交叉验收' });
+  await request(owner, 'PUT', path + '/tasks/' + review.id, { version: 1, action: 'submit', content: '回复正文' });
+  const task = await start(owner, {});
+  const list = (who, query = {}, status) => request(who, 'GET', chats + '/inbox?' + new URLSearchParams(query), undefined, status);
+  const result = await list(editor);
+  assert.deepEqual(new Set(result.items.map(item => item.room)), new Set(['售后核查', '复核群']));
+  assert.doesNotMatch(JSON.stringify(result), /回复正文|确认事项/);
+  assert.equal((await list(editor, { filter: 'review' })).items[0].id, review.id);
+  assert.deepEqual((await list(editor, { filter: 'work' })).items.map(x => x.id), [task.id]);
+  await list(editor, { filter: 'somebody' }, 400);
+  const first = await list(editor, { limit: 1 });
+  const second = await list(editor, { after: first.next, limit: 1 });
+  assert.deepEqual([...first.items, ...second.items], result.items);
+  assert.equal(second.next, null);
+  await list(owner, { after: first.next }, 409);
+  await list(editor, { after: first.next, filter: 'work' }, 409);
+  await request(editor, 'PUT', chat + '/tasks/' + task.id, { version: 1, action: 'submit', content: '已核实' });
+  await list(editor, { after: first.next }, 409);
+});
+
+test('两步协作、非本人验收、保存报告，旧步骤来源被撤回后报告与下游回答一起隐藏', async t => {
+  const { start, owner, editor, viewer, chat, request, detail, plan, calls, here, kb, db } =
+    await group(t, 'chain', () => '售后与开票汇总 [1]');
+  await start(viewer, {}, 403);
+  await start(owner, { assignee_id: viewer.id }, 400);
+  const task = await start(owner, { steps: plan });
+  const url = chat + '/tasks/' + task.id;
+  const advance = (actor, version, confirm_model, status) => request(actor, 'POST', url + '/run', { version, confirm_model }, status);
+  await advance(owner, 1, false, 403);
+  const first = await advance(editor, 1, false);
+  await advance(editor, 1, true, 409);
+  await advance(editor, first.version, false, 400);
+  assert.equal((await detail(owner)).tasks[0].status, 'active');
+  const next = await advance(editor, first.version, true);
+  assert.match(JSON.stringify(calls[0]), /保修期两年/);
+  const check = (actor, extra, status) => request(actor, 'PUT', url, { version: next.version, action: 'approve', ...extra }, status);
+  await check(editor, {}, 403);
+  await check(owner, { name: '服务报告' }, 403);
+  const result = await check(owner, { name: '服务报告', confirm_publish: true });
+  assert.equal(result.status, 'done');
+  const output = '/resources/' + result.artifact.id + here;
+  const doc = await request(editor, 'GET', output);
+  assert.deepEqual(doc.references.map(ref => ref.name), ['发票.md', '政策.md']);
+  await request(owner, 'PUT', '/resources/' + kb.id + '/members/' + editor.id, { access: 'none', version: 0 });
+  await request(editor, 'GET', output, undefined, 403);
+  assert.equal((await detail(editor)).tasks[0].restricted, true);
+  assert.doesNotMatch(JSON.stringify(await detail(editor)), /服务报告|售后与开票汇总/);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('人工核实可退回再提交，任务可以重派，群主离开时不引入群外身份', async t => {
+  const { start, request, owner, editor, viewer, chat, detail, root, account, chats } = await group(t, 'manual');
+  const task = await start(owner);
+  const update = (actor, version, action, extra, status) => request(actor, 'PUT', chat + '/tasks/' + task.id,
+    { action, version, ...extra }, status);
+  await update(editor, 1, 'submit', { content: '请查看意见' });
+  await update(owner, 2, 'return', { note: '缺少依据' });
+  assert.equal((await detail(editor)).tasks[0].note, '缺少依据');
+  await update(owner, 3, 'assign', { assignee_id: owner.id, reviewer_id: editor.id });
+  await update(editor, 4, 'submit', { content: '已核实' }, 403);
+  await update(owner, 4, 'submit', { content: '已核实' });
+  await update(editor, 5, 'approve');
+  assert.equal((await detail(owner)).tasks[0].status, 'done');
+  const next = account('next@example.com', '接任者', owner.tenant_id);
+  await request(owner, 'POST', root + '/members', { user_id: next.id, role: 'editor' });
+  const privateChat = await request(editor, 'POST', chats, { name: '独立群', member_ids: [next.id, viewer.id] });
+  const url = chats + '/' + privateChat.id;
+  const member = (await request(owner, 'GET', root + '/members')).members.find(m => m.user_id === editor.id);
+  await request(owner, 'DELETE', root + '/members/' + editor.id, { version: member.version });
+  await request(owner, 'GET', url, undefined, 403);
+  const state = await request(next, 'GET', url);
+  assert.equal(state.can_claim, true);
+  await request(viewer, 'PUT', url + '/leader', { user_id: viewer.id, version: state.version }, 403);
+  await request(next, 'PUT', url + '/leader', { user_id: next.id, version: state.version });
+  assert.equal((await request(next, 'GET', url)).can_manage, true);
+  await request(owner, 'GET', url, undefined, 403);
+});
+
+test('并发领取被拒绝，等待时撤权会释放任务且不写入群聊', async t => {
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const { start, request, owner, editor, chat, detail, plan, report } = await group(t, 'task-stop', async () => {
+    started.resolve(); await finish.promise; return '不落库 [1]';
+  });
+  const task = await start(owner, { steps: plan.slice(1) });
+  const run = status => request(editor, 'POST', chat + '/tasks/' + task.id + '/run', { version: 1, confirm_model: true }, status);
+  const pending = run(403);
+  await Promise.race([pending, started.promise]);
+  try {
+    const room = await detail(owner);
+    assert.equal(room.tasks[0].status, 'running');
+    await run(409);
+    await request(owner, 'PUT', chat + '/access', { version: 1, agent_id: report.id, user_id: editor.id, allowed: false });
+  } finally { finish.resolve(); }
+  await pending;
+  const updated = await detail(owner);
+  assert.equal(updated.tasks[0].status, 'open');
+  assert.equal(updated.messages.length, 1);
+});

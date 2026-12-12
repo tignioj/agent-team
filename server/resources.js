@@ -1,9 +1,14 @@
+import registerDrafts, { draftQueue, submitDraft } from './drafts.js';
 import { db, route, fail, audit, id, requiredText, checkVersion } from './core.js';
 import {
   context, activeMember, visibleResources, requireResource, ownedResource, requireInputs, recordVersion, readVersion, requestedVersion,
 } from './resource-access.js';
 import { applyDocumentDraft } from './knowledge.js';
 import { agentDetails, saveAgentVersion } from './agent-config.js';
+import registerSpreadsheets, { tablePreview } from './spreadsheets.js';
+import { previewGrant } from './grant-impact.js';
+import { compatibleAgents, publishTogether } from './releases.js';
+import { withExcerpts } from './evidence.js';
 
 function contentOf(input) {
   if (typeof input.content !== 'string' || input.content.length > 65536 || input.content.includes('\0')) {
@@ -39,21 +44,13 @@ function resourceDetails(req, path, resource) {
     WHERE g.tenant_id = ? AND g.resource_id = ? AND g.active = 1 AND h.dissolved_at IS NULL
     ORDER BY h.name, s.name, g.role
   `).all(user.tenant_id, resource.id) : [];
-  const drafts = db.prepare(`
-    SELECT d.id, d.content, u.name AS author_name, d.status, d.base_version, d.shared_id,
-      d.version, d.created_at, s.name AS space_name, dd.operation, dd.name, dd.document_id
-    FROM drafts d JOIN users u ON u.id = d.author_id JOIN spaces s ON s.id = d.space_id
-    LEFT JOIN document_drafts dd ON dd.draft_id = d.id
-    WHERE d.tenant_id = ? AND d.resource_id = ? AND d.status = 'pending'
-      AND ((? AND (dd.draft_id IS NULL OR ?)) OR (d.author_id = ? AND d.space_id = ? AND d.grant_id = ?))
-    ORDER BY d.created_at DESC
-  `).all(user.tenant_id, resource.id, Number(resource.can_review), Number(resource.can_read),
-    user.id, path.space_id, resource.grant_id).map(({ operation, name, document_id, ...draft }) =>
-    operation ? { ...draft, document: { operation, name, document_id } } : draft);
   audit(req, 'resource.read', { ...path, resource_id: resource.id, version });
   return {
-    ...resource, name, content, versions, members, grants, drafts, version,
+    ...resource, name, content, versions, members, grants, version, ...draftQueue(user, path, resource),
+    ...(resource.references && { references: withExcerpts(user, resource.references) }),
+    ...(['file', 'app'].includes(resource.kind) && { table: tablePreview(content) }),
     ...(resource.kind === 'agent' ? agentDetails(user, path, resource, version) : {}),
+    ...(resource.kind === 'kb' && { can_retry: !path.shared_id && resource.can_write }),
     can_write: resource.can_write && version === resource.version,
   };
 }
@@ -68,14 +65,7 @@ function editResource(req) {
 
   if (path.shared_id) {
     if (body.agent !== undefined) fail(403, '共享修订只允许更改简介，能力由来源空间管理');
-    const draftId = id();
-    db.prepare(`
-      INSERT INTO drafts (id, tenant_id, resource_id, base_version, content, author_id, space_id, shared_id, grant_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(draftId, user.tenant_id, resource.id, resource.version, content, user.id,
-      path.space_id, path.shared_id, resource.grant_id);
-    audit(req, 'draft.submit', { ...path, resource_id: resource.id, version: resource.version, target_id: draftId });
-    return { id: draftId, status: 'pending' };
+    return submitDraft(req, path, resource, content);
   }
 
   if (body.agent !== undefined && !resource.can_configure) fail(403, '无法更改该 Agent 的能力配置');
@@ -105,6 +95,7 @@ function reviewDraft(req) {
   const document = db.prepare('SELECT * FROM document_drafts WHERE draft_id = ?').get(draft.id);
   if (document && !resource.can_read) fail(403, '审核文档需要原文访问权限');
   const approved = body.decision === 'approve';
+  const note = body.note == null ? null : requiredText(body.note, '审核意见', 300);
   if (approved) {
     const author = { id: draft.author_id, tenant_id: user.tenant_id };
     const current = requireResource(author, draft, draft.resource_id);
@@ -119,7 +110,8 @@ function reviewDraft(req) {
     }
   }
   const status = approved ? 'approved' : 'rejected';
-  db.prepare('UPDATE drafts SET status = ?, version = version + 1 WHERE id = ?').run(status, draft.id);
+  db.prepare(`UPDATE drafts SET status=?, version=version+1, resolved_at=CURRENT_TIMESTAMP,
+    resolution_note=?, result_version=? WHERE id=?`).run(status, note, approved ? resource.version + 1 : null, draft.id);
   const version = approved ? resource.version + 1 : resource.version;
   audit(req, approved ? 'draft.approve' : 'draft.reject', {
     space_id: draft.source_id, shared_id: draft.shared_id, resource_id: resource.id, version, target_id: draft.id,
@@ -187,8 +179,9 @@ function existingGrant(req) {
   return grant;
 }
 
-function saveGrant(req, existing) {
-  const { body, user } = req;
+function saveGrant(req, existing, body = req.body) {
+  if (body.agent_updates !== undefined) return publishTogether(req, existing, saveGrant);
+  const { user } = req;
   const resource = ownedResource(user, existing?.resource_id ?? req.params.id);
   const sharedId = requiredText(body.shared_id ?? existing?.shared_id, '共享空间');
   if (existing && sharedId !== existing.shared_id) fail(400, '请在目标共享空间新建授权');
@@ -361,10 +354,24 @@ function attachment(resourceId, version, content) {
 }
 
 export default function registerResources(app) {
+  registerSpreadsheets(app);
+  registerDrafts(app);
   app.get('/api/resources', route(req => {
     const path = context(req.query);
     const q = req.query.q ? requiredText(req.query.q, '搜索内容', 160) : '';
-    const resources = visibleResources(req.user, path, null, q);
+    const { limit, after, kind = null } = req.query;
+    if (kind !== null && !['kb','file','agent','app'].includes(kind)) fail(400, '资源类型无效');
+    let page;
+    if (limit !== undefined || after !== undefined) {
+      if (typeof limit !== 'string' || !/^(?:[1-9]\d?|100)$/.test(limit)) fail(400, '每页可查看 1 至 100 条资源');
+      page = { limit: Number(limit) };
+      if (after !== undefined) {
+        if (typeof after !== 'string' || !/^[\w-]{1,80}:[1-9]\d{0,14}$/.test(after)) fail(400, '分页参数无效');
+        const [id, version] = after.split(':');
+        Object.assign(page, { after: id, version: Number(version) });
+      }
+    }
+    const resources = visibleResources(req.user, path, null, q, kind, page);
     if (!resources) fail(403, '没有该空间的访问权限');
     audit(req, 'resource.list', path);
     return resources;
@@ -409,6 +416,12 @@ export default function registerResources(app) {
   }));
   app.put('/api/resources/:id/members/:userId', route(setMemberAccess));
   app.post('/api/drafts/:id/review', route(reviewDraft));
+  app.get('/api/grants/:id/compatible-agents', route(compatibleAgents));
+  app.post('/api/resources/:id/grants/preview', route(req => previewGrant(req, null, () => saveGrant(req))));
+  app.post('/api/grants/:id/preview', route(req => {
+    const existing = existingGrant(req);
+    return previewGrant(req, existing, () => req.body.revoke === true ? retireGrant(req, existing) : saveGrant(req, existing));
+  }));
   app.post('/api/resources/:id/grants', route(req => saveGrant(req)));
   app.put('/api/grants/:id', route(req => saveGrant(req, existingGrant(req))));
   app.delete('/api/grants/:id', route(req => {

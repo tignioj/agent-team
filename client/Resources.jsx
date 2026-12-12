@@ -1,13 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft, BookOpen, Bot, ChevronDown, ChevronRight, Download, FileDown, FileText, FolderOpen,
   History, LayoutDashboard, Pencil, Plus, Search, Share2, Trash2,
 } from 'lucide-react';
 import { api, Confirm, Empty, Form, formatTime, Modal, PageHeader } from './ui.jsx';
+import Drafts from './Drafts.jsx';
 import Permissions from './Permissions.jsx';
 import Knowledge from './Knowledge.jsx';
 import Report from './Report.jsx';
-import AgentConsole, { AgentFields, Citations } from './Agents.jsx';
+import TableInsight from './TableInsight.jsx';
+import AgentConsole, { AgentFields } from './Agents.jsx';
+import { Citations } from './Citations.jsx';
 import Apps, { Deployments } from './Apps.jsx';
 
 const kinds = {
@@ -58,7 +61,7 @@ function Editor({ resource, createKb, createAgent, context, onClose, onSave }) {
           placeholder={kb ? '介绍资料范围和使用场景' : agent ? '说明适用场景，请勿填写密钥' : kind === 'app' ? '输入可供检索、分组和统计的文本资料' : '输入文本或 Markdown'} /></label>
       {configure && <AgentFields {...{ context, resource }} />}
       {agent && !configure && <p className="muted small-text">当前只能更改简介，原有执行配置将保留。</p>}
-      {kb && <p className="muted small-text">简介对有权访问知识库的成员可见。{!resource && '创建后可上传 TXT 或 Markdown 文档。'}</p>}
+      {kb && <p className="muted small-text">简介对有权访问知识库的成员可见。{!resource && '创建后可导入文本、PDF、Word 或 Excel 文档。'}</p>}
     </Form>
   </Modal>;
 }
@@ -103,48 +106,6 @@ function Exports({ resource, context, notify }) {
   </div>;
 }
 
-const documentActions = { create: '新增文档', update: '修订文档', remove: '移除文档' };
-
-function Drafts({ resource, reload, notify }) {
-  const [review, setReview] = useState(null);
-  async function decide() {
-    const { draft, decision } = review;
-    await api('/drafts/' + draft.id + '/review', { method: 'POST', body: { version: draft.version, decision } });
-    notify(decision === 'approve' ? '已生成新版本，可在授权管理中更新共享版本' : '已拒绝修订');
-    reload();
-  }
-  return <div className="stack">
-    {!resource.drafts.length && <div className="panel"><Empty icon={History} title="暂无待审核修订" /></div>}
-    {resource.drafts.map(draft => <section key={draft.id} className="panel">
-      <div className="panel-title row between">
-        <strong>{draft.author_name} · {draft.space_name}</strong>
-        <span className="muted">基于 v{draft.base_version} · {formatTime(draft.created_at)}</span>
-      </div>
-      {resource.kind === 'kb' && <div className="draft-subject row">
-        {draft.document ? <>
-          <span className={draft.document.operation === 'remove' ? 'badge red' : 'badge green'}>
-            {documentActions[draft.document.operation]}</span>
-          <strong>{draft.document.name}</strong>
-        </> : <span className="badge">修订知识库简介</span>}
-      </div>}
-      {draft.document?.operation !== 'remove' &&
-        <pre className="resource-content draft-content">{draft.content || '空内容'}</pre>}
-      {resource.can_review && <div className="toolbar">
-        {draft.base_version !== resource.version && <span className="muted">基准版本已过期，请合并后重新提交。</span>}
-        <button className="btn primary small" disabled={draft.base_version !== resource.version}
-          onClick={() => setReview({ draft, decision: 'approve' })}>通过修订</button>
-        <button className="btn small" onClick={() => setReview({ draft, decision: 'reject' })}>拒绝</button>
-      </div>}
-    </section>)}
-    {review && <Confirm title={review.decision === 'approve' ? '通过修订' : '拒绝修订'}
-      message={review.decision === 'approve'
-        ? (review.draft.document?.operation === 'remove' ? '通过后将从新版本中移除「' + review.draft.document.name + '」。'
-          : '通过后将生成本空间的新版本。') + '共享版本由所有者另行发布。'
-        : '拒绝后，此修订将结束审核。'}
-      onClose={() => setReview(null)} onConfirm={decide} />}
-  </div>;
-}
-
 function Detail({ selection, context, data, hubs, notify, back, openHubs, space, openArtifact }) {
   const [tab, setTab] = useState(selection.tab);
   const [revision, setRevision] = useState(0);
@@ -157,7 +118,7 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
   const query = new URLSearchParams(context);
   if (version) query.set('version', version);
   const path = '/resources/' + selection.id + '?' + query;
-  const reload = () => setRevision(value => value + 1);
+  const reload = useCallback(() => setRevision(value => value + 1), []);
   const kb = resource?.kind === 'kb';
 
   useEffect(() => {
@@ -170,13 +131,21 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
       if (!result.can_manage) setDeleting(null);
     }).catch(err => {
       if (!active) return;
-      setResource(null);
-      setEdit(null);
-      setDeleting(null);
+      if ([401, 403, 404].includes(err.status)) {
+        setResource(null);
+        setEdit(null);
+        setDeleting(null);
+      }
       setError(err.message);
     });
     return () => { active = false; };
   }, [data, path, revision]);
+
+  useEffect(() => {
+    if (!resource?.agent?.index?.queued) return;
+    const timer = setTimeout(reload, 2000);
+    return () => clearTimeout(timer);
+  }, [resource, reload]);
 
   function changeVersion(next) {
     if (next === version) return;
@@ -186,7 +155,8 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
   }
 
   const tabs = { content: kb ? '知识库' : resource?.kind === 'agent' ? '运行 Agent' : resource?.kind === 'app' ? '应用与部署' : '资源内容' };
-  if (resource?.can_review || resource?.drafts.length) tabs.drafts = '待审核修订';
+  if (resource?.can_review) tabs.drafts = '待审核修订';
+  if (context.shared_id && (resource?.drafts.length || resource?.draft_history?.length)) tabs.drafts = '我的修订';
   if (resource?.can_manage) tabs.permissions = '授权管理';
   const current = Object.hasOwn(tabs, tab) ? tab : 'content';
   return <>
@@ -205,7 +175,8 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
         <button key={key} className={current === key ? 'active' : ''} onClick={() => {
           setTab(key);
           if (key !== 'content') changeVersion('');
-        }}>{label}{key === 'drafts' && ' (' + resource.drafts.length + ')'}</button>)}</div>
+        }}>{label}{key === 'drafts' && ' (' + resource.drafts.length + ')'}
+          {key === 'drafts' && !!resource.review_count && <span className="badge green">{resource.review_count} 条新结果</span>}</button>)}</div>
       {current === 'content' && <div className={kb ? 'stack' : 'panel'}>
         <div className={kb ? 'toolbar kb-overview' : 'toolbar between'}>
           <label className="row"><History size={16} />
@@ -224,6 +195,7 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
           {resource.can_download && !version && (!(kb || resource.kind === 'agent') || !!resource.content) &&
             <Exports key={resource.version} resource={resource} context={context} notify={notify} />}
         </div>
+        {resource.table && <TableInsight table={resource.table} {...{ resource, context }} />}
         {kb ? <>
           {expanded && !!resource.content && <pre className="resource-content kb-description">{resource.content}</pre>}
           <Knowledge {...{ resource, context, reload, notify }} />
@@ -236,7 +208,7 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
         {resource.references && <Citations references={resource.references} spaceId={context.space_id} />}
       </div>}
       {current === 'permissions' && <Permissions {...{ resource, data, hubs, reload, notify, openHubs }} />}
-      {current === 'drafts' && <Drafts {...{ resource, reload, notify }} />}
+      {current === 'drafts' && <Drafts {...{ resource, context, reload, notify }} />}
       {deleting && <Confirm title="删除知识库" confirmLabel="删除知识库"
         message={'确认删除「' + deleting.name + '」？所有版本和文档都将无法访问，相关共享授权也会撤回。'}
         onClose={() => setDeleting(null)} onConfirm={async () => {
@@ -255,10 +227,11 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
   </>;
 }
 
-export default function Resources({ data, space, sharedId, setSharedId, openHubs, notify }) {
-  const [selection, setSelection] = useState(null);
+export default function Resources({ data, space, sharedId, setSharedId, openHubs, notify, initialId }) {
+  const [selection, setSelection] = useState(initialId ? { id: initialId, tab: 'content' } : null);
   const [creating, setCreating] = useState(false);
   const [rows, setRows] = useState(null);
+  const [pages, setPages] = useState([]);
   const [search, setSearch] = useState('');
   const [kind, setKind] = useState('');
   const [error, setError] = useState('');
@@ -267,6 +240,9 @@ export default function Resources({ data, space, sharedId, setSharedId, openHubs
   const context = { space_id: space.id };
   if (sharedId) context.shared_id = sharedId;
   const query = new URLSearchParams(context);
+  query.set('limit', '20');
+  if (pages.length) query.set('after', pages.at(-1));
+  if (kind) query.set('kind', kind);
   if (search.trim()) query.set('q', search.trim());
   const path = '/resources?' + query;
   const canCreate = !sharedId && space.role !== 'viewer';
@@ -274,21 +250,28 @@ export default function Resources({ data, space, sharedId, setSharedId, openHubs
   useEffect(() => {
     if (selection) return;
     let active = true;
+    const controller = new AbortController();
+    setRows(null);
+    setError('');
     const timer = setTimeout(() => {
-      api(path).then(items => {
+      api(path, { signal: controller.signal }).then(items => {
         if (active) { setRows(items); setError(''); }
       }).catch(err => {
-        if (active) { setRows([]); setError(err.message); }
+        if (!active) return;
+        if (err.status === 409) {
+          setPages([]);
+          notify('资源或权限已变化，已返回第一页');
+        } else setError(err.message);
       });
     }, search ? 200 : 0);
-    return () => { active = false; clearTimeout(timer); };
-  }, [path, data, selection, search]);
+    return () => { active = false; controller.abort(); clearTimeout(timer); };
+  }, [path, data, selection, search, notify]);
 
   if (selection) return <Detail key={selection.id} {...{ selection, data, hubs, notify, openHubs, space }}
     context={selection.local ? { space_id: space.id } : context}
     openArtifact={id => setSelection({ id, tab: 'content', local: true })}
     back={() => { setRows(null); setSelection(null); }} />;
-  const filtered = rows?.filter(item => !kind || item.kind === kind);
+  const filtered = rows?.items;
   return <>
     <PageHeader title="资源库" description={sharedId ? '查看当前空间有权访问的共享版本。' : '管理本空间的知识库、Agent 和产物。'}>
       {canCreate && <>
@@ -307,13 +290,13 @@ export default function Resources({ data, space, sharedId, setSharedId, openHubs
           {hubs.map(h => <option value={h.id} key={h.id}>{h.name}</option>)}
         </select>}
         <div className="search"><Search size={16} /><input value={search} maxLength="80" placeholder="搜索名称或内容"
-          aria-label="搜索资源" onChange={e => setSearch(e.target.value)} /></div>
-        <select aria-label="资源类型" value={kind} onChange={e => setKind(e.target.value)}>
+          aria-label="搜索资源" onChange={e => { setPages([]); setSearch(e.target.value); }} /></div>
+        <select aria-label="资源类型" value={kind} onChange={e => { setPages([]); setKind(e.target.value); }}>
           <option value="">全部类型</option>
           {Object.entries(kinds).map(([key, [label]]) => <option value={key} key={key}>{label}</option>)}
         </select>
       </div>
-      {error ? <div className="error">{error}</div> : filtered && (filtered.length
+      {error ? <div className="error">{error}</div> : !filtered ? <div className="toolbar muted" role="status">正在加载资源…</div> : (filtered.length
         ? <div className="table-wrap"><table className="resource-table">
           <thead><tr><th>资源名称</th><th>类型</th>{sharedId && <th>来源空间</th>}<th>版本</th><th>权限</th><th>更新时间</th><th /></tr></thead>
           <tbody>{filtered.map(item => <tr key={item.id}>
@@ -322,6 +305,8 @@ export default function Resources({ data, space, sharedId, setSharedId, openHubs
             </button>
               {item.pending_count > 0 && <button className="badge orange" onClick={() => setSelection({ id: item.id, tab: 'drafts' })}>
                 {item.pending_count} 条待审核</button>}
+              {!!item.review_count && <button className="badge green" onClick={() => setSelection({ id: item.id, tab: 'drafts' })}>
+                {item.review_count} 条审核结果</button>}
             </td>
             <td>{kinds[item.kind][0]}</td>{sharedId && <td>{item.space_name}</td>}
             <td className="muted">v{item.version}</td>
@@ -336,6 +321,11 @@ export default function Resources({ data, space, sharedId, setSharedId, openHubs
         </table></div>
         : <Empty icon={search || kind ? Search : FolderOpen} title={search || kind ? '未找到匹配资源' : sharedId ? '暂无可访问的共享资源' : '暂无资源'}
           description={search || kind ? '试试其他关键词或资源类型。' : canCreate ? '新建第一项资源，再为团队成员设置权限。' : '获得资源授权后即可在此查看。'} />)}
+      {rows && (!!pages.length || rows.next) && <div className="toolbar">
+        <button className="btn small" disabled={!pages.length} onClick={() => setPages(pages.slice(0, -1))}>上一页</button>
+        <span className="muted">第 {pages.length + 1} 页</span>
+        <button className="btn small" disabled={!rows.next} onClick={() => setPages([...pages, rows.next])}>下一页</button>
+      </div>}
     </div>
     {!sharedId && space.role === 'owner' && <Deployments space={space} notify={notify} />}
     {creating && canCreate && <Editor createAgent={creating === 'agent'} createKb={creating === 'kb'} context={context} onClose={() => setCreating(false)} onSave={(result, type) => {

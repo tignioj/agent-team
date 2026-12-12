@@ -70,3 +70,43 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   FOREIGN KEY (tenant_id, user_id) REFERENCES users(tenant_id, id)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS messages_by_chat ON chat_messages(chat_id, id);
+
+CREATE TABLE IF NOT EXISTS chat_tasks (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  space_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  creator_id TEXT NOT NULL,
+  assignee_id TEXT NOT NULL,
+  reviewer_id TEXT,
+  source_id INTEGER NOT NULL REFERENCES chat_messages(id),
+  latest_id INTEGER NOT NULL REFERENCES chat_messages(id),
+  steps TEXT NOT NULL CHECK(json_valid(steps)),
+  step INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','active','running','review','done','cancelled')),
+  running_id TEXT REFERENCES agent_runs(id),
+  note TEXT NOT NULL DEFAULT '',
+  note_source_id INTEGER REFERENCES chat_messages(id),
+  version INTEGER NOT NULL DEFAULT 1,
+  artifact_id TEXT,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (tenant_id, space_id, chat_id) REFERENCES chats(tenant_id, space_id, id),
+  FOREIGN KEY (tenant_id, creator_id) REFERENCES users(tenant_id, id),
+  FOREIGN KEY (tenant_id, assignee_id) REFERENCES users(tenant_id, id),
+  FOREIGN KEY (tenant_id, reviewer_id) REFERENCES users(tenant_id, id),
+  FOREIGN KEY (tenant_id, space_id, artifact_id) REFERENCES resources(tenant_id, space_id, id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS tasks_by_room ON chat_tasks(chat_id,updated_at);
+CREATE INDEX IF NOT EXISTS open_tasks_by_room ON chat_tasks(chat_id,status,assignee_id,reviewer_id)
+  WHERE status IN ('open','active','review');
+CREATE INDEX IF NOT EXISTS tasks_running ON chat_tasks(running_id) WHERE running_id IS NOT NULL;
+
+-- Stop, restart, timeout and upstream errors all return the step to the
+-- assignee. Failed steps are never replayed automatically.
+CREATE TRIGGER IF NOT EXISTS chat_task_failed AFTER UPDATE OF status ON agent_runs
+WHEN NEW.status='failed' AND OLD.status='running'
+BEGIN
+  UPDATE chat_tasks SET status=CASE WHEN step=0 THEN 'open' ELSE 'active' END,
+    version=version+1, running_id=NULL,updated_at=CURRENT_TIMESTAMP WHERE running_id=NEW.id;
+END;

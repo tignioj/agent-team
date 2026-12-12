@@ -19,3 +19,9 @@
   .skill-versions-menu button { flex: none; }
   .skill-version-actions .btn { flex: 1; }
 }
+.skill-trial summary, .skill-version-detail summary { color: var(--accent); cursor: pointer; padding: 8px 0; }
+.skill-trial .agent-text { padding: 12px; max-height: 24dvh; overflow: auto; background: var(--bg); border-radius: 8px; }
+.skill-trial .report-doc { font-size: 13px; }
+.tool-settings .list-item, .tool-settings code { overflow-wrap: anywhere; }
+.tool-settings .panel-title { flex-wrap: wrap; }
+.tool-settings .panel-title select { width: auto; }

@@ -32,7 +32,7 @@ export function catalog(spaceId) {
 const invalid = () => fail(422, '数据源响应不符合约定，请检查文档格式、分页或 MCP 协议');
 const tooLarge = () => fail(422, '单次同步最多 32 份文档、8 页、4 MiB 响应');
 
-async function readResponse(response, budget, requestId) {
+export async function readResponse(response, budget, requestId) {
   const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
   const events = type === 'text/event-stream' && requestId !== undefined;
   if (!response.body || (!events && type !== 'application/json')) {

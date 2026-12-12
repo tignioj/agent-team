@@ -1,5 +1,16 @@
+import { permissions } from './permissions.ts';
 import { db, fail, digest, requiredText } from './core.js';
 import { getDocument } from './document-access.js';
+
+// d is a proposal by this recipient, v is the version available through their
+// effective grant. Revoking the original document also hides review comments.
+export const draftVisible = `d.base_version <= v.version AND NOT EXISTS (
+  SELECT 1 FROM document_drafts dd JOIN document_versions private
+    ON private.tenant_id=d.tenant_id AND private.resource_id=d.resource_id AND private.document_id=dd.document_id
+  WHERE dd.draft_id=d.id AND private.scope='local' AND private.valid_from > d.base_version
+)`;
+export const draftUnread = `d.resolved_at IS NOT NULL AND (d.seen_version IS NULL OR
+  (d.result_version IS NOT NULL AND d.seen_version < d.result_version AND v.version >= d.result_version))`;
 
 export function context(input) {
   return {
@@ -23,29 +34,40 @@ export function activeMember(user, path) {
 
 // Resolve a single path and a single publication before searching or fetching any content.
 // Space-specific grants take precedence over global ones, then role-specific over all roles.
-export function visibleResources(user, path, resourceId = null, query = '', kind = null) {
+export function visibleResources(user, path, resourceId = null, query = '', kind = null, page = null) {
   const member = activeMember(user, path);
   if (!member) return null;
 
+  const anchor = page?.after && visibleResources(user, path, page.after, query, kind)?.[0];
+  if (page?.after && anchor?.version !== page.version) fail(409, '资源或权限已更新，请从第一页重新查看');
+  // Local pages use the space/update index. Shared pages must sort by the
+  // published version's timestamp, never by an unpublished local edit.
+  const stamp = path.shared_id ? 'v.created_at' : 'r.updated_at';
   const rows = db.prepare(`
     SELECT r.id, coalesce(v.name, r.name) AS name, r.kind, r.space_id, s.name AS space_name,
       EXISTS (SELECT 1 FROM artifact_inputs a WHERE a.tenant_id=r.tenant_id AND a.output_id=r.id) AS derived,
-      v.version, v.created_at AS updated_at, g.id AS grant_id,
+      v.version, ${stamp} AS updated_at, g.id AS grant_id,
       g.access AS grant_access, g.can_download AS grant_download, g.can_run AS grant_run,
       acl.can_run AS local_run, coalesce(limits.enabled, 1) AS agent_enabled,
       coalesce(limits.lock_config, 0) AS agent_locked,
       acl.access AS local_access, acl.can_download AS local_download,
       g.can_search AS grant_search, g.can_read AS grant_read,
       acl.can_search AS local_search, acl.can_read AS local_read,
-      (SELECT count(*) FROM drafts d WHERE d.resource_id = r.id AND d.status = 'pending'
+      (SELECT count(*) FROM drafts d WHERE d.tenant_id = r.tenant_id AND d.resource_id = r.id AND d.status = 'pending'
         AND (($hub IS NULL AND ($role = 'owner' OR acl.access IS NULL OR acl.access = 'inherit'
               OR acl.can_read = 1 OR NOT EXISTS (SELECT 1 FROM document_drafts dd WHERE dd.draft_id = d.id)))
-          OR (d.author_id = $user AND d.space_id = $space AND d.grant_id = g.id))
-      ) AS pending_count
+          OR (d.author_id = $user AND d.space_id = $space AND d.grant_id = g.id AND ${draftVisible}))
+      ) AS pending_count,
+      CASE WHEN g.id IS NULL THEN 0 ELSE (
+        SELECT count(*) FROM drafts d WHERE d.tenant_id=$tenant AND d.author_id=$user
+          AND d.space_id=$space AND d.grant_id=g.id AND ${draftUnread} AND ${draftVisible}
+          AND ((g.can_read AND ($role='owner' OR acl.access IS NULL OR acl.access='inherit' OR acl.can_read))
+            OR NOT EXISTS (SELECT 1 FROM document_drafts dd WHERE dd.draft_id=d.id AND dd.operation <> 'create'))
+      ) END AS review_count
     FROM resources r
     JOIN spaces s ON s.id = r.space_id
     LEFT JOIN agent_limits limits ON limits.resource_id=r.id AND limits.tenant_id=r.tenant_id
-    LEFT JOIN resource_acl acl ON acl.resource_id = r.id AND acl.user_id = $user AND acl.space_id = $space
+    LEFT JOIN resource_acl acl ON acl.tenant_id=r.tenant_id AND acl.resource_id = r.id AND acl.user_id = $user AND acl.space_id = $space
     LEFT JOIN grants g ON g.id = (
       SELECT candidate.id FROM grants candidate
       WHERE candidate.tenant_id = r.tenant_id AND candidate.shared_id = $hub
@@ -57,50 +79,45 @@ export function visibleResources(user, path, resourceId = null, query = '', kind
     )
     JOIN resource_versions v ON v.tenant_id = r.tenant_id AND v.resource_id = r.id
       AND v.version = coalesce(g.resource_version, r.version)
-    WHERE r.tenant_id = $tenant AND ($kind IS NULL OR r.kind=$kind) AND r.deleted_at IS NULL AND ($resource IS NULL OR r.id = $resource)
+    WHERE r.tenant_id = $tenant AND r.deleted_at IS NULL
+      ${resourceId == null ? '' : 'AND r.id = $resource'}
+      ${kind == null ? '' : 'AND r.kind = $kind'}
       AND ($role = 'owner' OR coalesce(acl.access, 'inherit') <> 'none')
-      AND (($hub IS NULL AND r.space_id = $space) OR
-        (g.id IS NOT NULL AND EXISTS (
+      AND ${path.shared_id ? `g.id IS NOT NULL AND EXISTS (
           SELECT 1 FROM participation src WHERE src.tenant_id = r.tenant_id
             AND src.hub_id = $hub AND src.space_id = r.space_id AND src.status = 'active'
-        )))
+        )` : 'r.space_id = $space'}
       AND ($q = '' OR instr(lower(coalesce(v.name, r.name)), lower($q)) OR instr(lower(v.content), lower($q)))
-    ORDER BY v.created_at DESC, r.rowid DESC
-  `).all({
+    ${anchor ? 'AND (' + stamp + ',r.rowid)<($stamp,(SELECT rowid FROM resources WHERE id=$after))' : ''}
+    ORDER BY ${stamp} DESC, r.rowid DESC
+  `).iterate({
+    ...(anchor && { stamp: anchor.updated_at, after: anchor.id }),
     tenant: user.tenant_id, user: user.id, role: member.role,
-    space: path.space_id, hub: path.shared_id, resource: resourceId, q: query, kind,
+    space: path.space_id, hub: path.shared_id, q: query,
+    ...(resourceId != null && { resource: resourceId }), ...(kind != null && { kind }),
   });
 
   const cache = new Map();
-  return rows.map(row => {
+  const items = [];
+  // An artifact can fail the live upstream check after the SQL selection.
+  // Advance to the next *authorized* row before deciding whether there is another page.
+  for (const row of rows) {
     const inputs = row.derived ? inspectInputs(user, path, row.id, cache, !!resourceId) : null;
-    if (row.derived && !inputs) return null;
-    const custom = member.role !== 'owner' && row.local_access && row.local_access !== 'inherit';
-    const localWrite = custom ? row.local_access === 'write' : member.role !== 'viewer';
-    const localDownload = custom ? Boolean(row.local_download) : member.role !== 'viewer';
-    const can_write = path.shared_id
-      ? member.role !== 'viewer' && localWrite && row.grant_access === 'write'
-      : localWrite;
-    const can_download = path.shared_id
-      ? (!custom || localDownload) && Boolean(row.grant_download)
-      : localDownload;
-    const can_search = (!custom || !!row.local_search) && (!path.shared_id || !!row.grant_search);
-    const can_read = (!custom || !!row.local_read) && (!path.shared_id || !!row.grant_read);
-    const can_review = !path.shared_id && can_write && ['owner', 'admin'].includes(member.role);
-    const runByRole = member.role !== 'viewer' || member.agent_access === 'allow';
-    const can_run = row.kind === 'agent' && !!row.agent_enabled && (member.role === 'owner' || member.agent_access !== 'deny')
-      && (custom ? !!row.local_run : runByRole) && (!path.shared_id || !!row.grant_run);
-    return {
+    if (row.derived && !inputs) continue;
+    if (page && items.length === page.limit) {
+      const last = items.at(-1);
+      return { items, next: last.id + ':' + last.version };
+    }
+    const access = permissions(member, row, !!path.shared_id, inputs?.download ?? true);
+    items.push({
       id: row.id, name: row.name, kind: row.kind, space_id: row.space_id, space_name: row.space_name,
-      version: row.version, updated_at: row.updated_at, can_write, can_review, can_search, can_read,
-      can_download: can_download && (inputs?.download ?? true),
+      version: row.version, updated_at: row.updated_at, ...access,
       ...(inputs?.references && { references: inputs.references }),
-      can_configure: row.kind === 'agent' && !path.shared_id && can_write && member.role !== 'viewer'
-        && (member.role === 'owner' || !row.agent_locked),
-      can_run, can_manage: !path.shared_id && member.role === 'owner',
-      pending_count: path.shared_id || can_review ? row.pending_count : 0, grant_id: row.grant_id,
-    };
-  }).filter(Boolean);
+      pending_count: path.shared_id || access.can_review ? row.pending_count : 0, grant_id: row.grant_id,
+      ...(row.review_count && { review_count: row.review_count }),
+    });
+  }
+  return page ? { items, next: null } : items;
 }
 
 // A local copy of a shared report must retain its original hub. A downstream
@@ -132,7 +149,7 @@ function inspectInputs(user, path, resourceId, cache, includeReferences) {
       throw error;
     }
   }
-  const references = includeReferences ? db.prepare(`SELECT kb_id, document_id, offset, length
+  const references = includeReferences ? db.prepare(`SELECT kb_id, document_id, offset, length, cited
     FROM artifact_citations WHERE tenant_id=? AND output_id=? ORDER BY ordinal`)
     .all(user.tenant_id, resourceId).map(row => ({ ...row, ...documents.get(row.document_id) })) : undefined;
   return { download, references };

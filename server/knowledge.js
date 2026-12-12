@@ -1,17 +1,20 @@
+import { submitDraft } from './drafts.js';
 import { audit, checkVersion, db, digest, fail, id, requiredText, route } from './core.js';
 import { context, readVersion, recordVersion, requestedVersion, requireResource } from './resource-access.js';
 import { chunkSize, maxQueryLength } from './indexing.js';
-import { getDocument, listDocuments, visible } from './document-access.js';
+import { containsCodes, identifiers, minMatches, queryTerms, rankPassages } from './retrieval.ts';
+import { getDocument, listDocuments, visible, indexStatus } from './document-access.js';
 
-function access(req, action) {
+function access(req, action, { retry = false } = {}) {
   const reading = req.method === 'GET' || req.method === 'HEAD';
   const input = reading ? req.query : req.body;
   const path = context(input);
   const resource = requireResource(req.user, path, req.params.id);
   if (resource.kind !== 'kb') fail(400, '请选择知识库');
   if (action && !resource[action]) fail(403, '没有执行此文档操作的权限');
-  if (!reading) checkVersion(resource, input.version);
-  const version = reading ? requestedVersion(path, resource, input) : resource.version;
+  if (!reading && !retry) checkVersion(resource, input.version);
+  const version = retry ? input.version : reading ? requestedVersion(path, resource, input) : resource.version;
+  if (retry && (!Number.isSafeInteger(version) || version < 1)) fail(400, '请选择要重建索引的知识库版本');
   if (version > resource.version && !path.shared_id) fail(404, '知识库版本不存在');
   const params = { tenant: req.user.tenant_id, resource: resource.id, version, shared: Number(!!path.shared_id) };
   const event = { ...path, resource_id: resource.id, version };
@@ -130,10 +133,13 @@ function applyChange(req, resource, author, operation, docId, previous, change) 
 }
 
 function mutate(req, operation) {
-  const { resource, path, params, event } = access(req, 'can_write');
+  const { resource, path, params } = access(req, 'can_write');
   const docId = operation === 'create' ? id() : req.params.docId;
   if (operation !== 'create' && !resource.can_read) fail(403, '修改文档需要原文访问权限');
   const previous = operation === 'create' ? null : getDocument(params, docId, true);
+  if (previous && req.body.revision !== undefined && previous.revision !== req.body.revision) {
+    fail(409, '文档已更新，请核对最新修订');
+  }
   if (previous?.imported) fail(403, '同步文档由数据源管理，请在来源系统修改');
   const change = operation === 'remove' ? { name: previous.name, scope: previous.scope, content: '' }
     : validateDocument(req.body, previous, resource.can_manage);
@@ -141,14 +147,7 @@ function mutate(req, operation) {
 
   // Shared changes are proposals only. Duplicate checks run in the source space
   // at approval time so they cannot reveal private or unpublished content.
-  const draftId = id();
-  db.prepare(`INSERT INTO drafts (id, tenant_id, resource_id, base_version, content, author_id, space_id, shared_id, grant_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(draftId, req.user.tenant_id, resource.id, resource.version,
-    change.content, req.user.id, path.space_id, path.shared_id, resource.grant_id);
-  db.prepare('INSERT INTO document_drafts (draft_id, operation, document_id, name) VALUES (?, ?, ?, ?)')
-    .run(draftId, operation, docId, change.name);
-  audit(req, 'document.submit', { ...event, target_id: draftId });
-  return { id: draftId, status: 'pending' };
+  return submitDraft(req, path, resource, change.content, { operation, docId, name: change.name });
 }
 
 // Called inside the existing review transaction after rechecking the reviewer,
@@ -163,38 +162,65 @@ export function applyDocumentDraft(req, draft, document, current, resource) {
   applyChange(req, resource, author, operation, docId, previous, { name, content: draft.content, scope: 'shared' });
 }
 
+// Check codes before the candidate limit. Stored chunks overlap and use UTF-16
+// offsets, so use the actual neighboring offsets, including for older indexes.
+db.function('matched_code_edges', { deterministic: true, directOnly: true },
+  (codes, body, offset, previous, previousOffset, next, nextOffset) => {
+    const start = offset - previousOffset;
+    const end = offset + body.length - nextOffset;
+    const edges = {
+      before: previous?.slice(start - 2, start) ?? '',
+      after: next?.slice(end, end + 2) ?? '',
+    };
+    return containsCodes(body, codes.split(' '), edges) ? JSON.stringify(edges) : null;
+  });
+
 export function search(req) {
   const { params, event } = access(req, 'can_search');
   const q = requiredText(req.query.q, '检索关键词', maxQueryLength);
   if (!q.isWellFormed()) fail(400, '检索关键词无效');
-  // FTS5 trigram indexes literal phrases of three or more code points.
-  // Short Chinese terms use a literal scan of authorized chunks only.
-  const useIndex = Array.from(q).length >= 3;
-  const filter = useIndex ? 'AND c.id IN (SELECT rowid FROM document_search WHERE document_search MATCH $phrase)' : '';
-  const bindings = { ...params, q };
-  if (useIndex) bindings.phrase = '"' + q.replaceAll('"', '""') + '"';
-  const rows = db.prepare(`SELECT d.document_id AS id, d.name, d.revision,
-      c.ordinal AS chunk, c.offset, c.body
-    FROM document_versions d JOIN document_chunks c ON c.version_id = d.id
-    WHERE ${visible} AND d.status = 'ready' ${filter} AND instr(lower(c.body), lower($q)) > 0
-    ORDER BY d.valid_from DESC, c.ordinal LIMIT 100`).all(bindings);
-  // Mirror SQLite lower() without changing UTF-16 offsets for non-ASCII text.
-  const fold = s => s.replace(/[A-Z]/g, c => c.toLowerCase());
-  const needle = fold(q);
-  const results = [];
-  for (const { body, offset, ...hit } of rows) {
-    const at = fold(body).indexOf(needle);
-    if (at < 0 || at >= chunkSize) continue;
-    let start = Math.max(0, at - 65);
-    let end = Math.min(body.length, at + q.length + 85);
-    if (/[\uDC00-\uDFFF]/.test(body[start])) start--;
-    if (/[\uDC00-\uDFFF]/.test(body[end])) end++;
-    const snippet = (start ? '…' : '') + body.slice(start, end) + (end < body.length ? '…' : '');
-    results.push({ ...hit, offset: offset + at, snippet });
-    if (results.length === 30) break;
-  }
+  const mode = req.query.mode ?? 'exact';
+  if (!['exact', 'hybrid'].includes(mode)) fail(400, '检索方式无效');
+  const terms = mode === 'hybrid' ? queryTerms(q) : [];
+  // FTS5 can prefilter mandatory, long identifiers. Short Chinese bigrams
+  // don't need ASCII folding or an extra copy of every candidate body.
+  const bindings = { ...params, q, minimum: terms.length ? minMatches(terms.length) : 1 };
+  const codes = terms.length ? identifiers(q) : [];
+  if (codes.length) bindings.codes = codes.join(' ');
+  const phrases = (terms.length ? codes : [q]).filter(word => Array.from(word).length >= 3);
+  if (phrases.length) bindings.phrase = phrases.map(word => '"' + word.replaceAll('"', '""') + '"').join(' AND ');
+  const coverage = terms.map((term, i) => {
+    bindings['word' + i] = term;
+    const text = /[a-z]/.test(term) ? 'lower(c.body)' : 'c.body';
+    return '(instr(' + text + ',$word' + i + ')>0)';
+  }).join('+') || '0';
+  const position = /[a-zA-Z]/.test(q) ? 'instr(lower(c.body),lower($q))' : 'instr(c.body,$q)';
+  // Apply the same minimum term coverage as the ranker before limiting to
+  // 512 chunks. A common word alone must not crowd out a useful late hit.
+  const rows = db.prepare(`WITH pool AS MATERIALIZED (
+    SELECT d.id AS doc, c.id AS cid, c.ordinal AS chunk, ${position} AS pos, ${coverage} AS coverage
+      ${codes.length ? ',matched_code_edges($codes,c.body,c.offset,b.body,b.offset,a.body,a.offset) AS edges' : ''}
+    FROM document_versions d JOIN document_chunks c ON c.version_id=d.id
+      ${codes.length ? `LEFT JOIN document_chunks b ON b.version_id=d.id AND b.ordinal=c.ordinal-1
+        LEFT JOIN document_chunks a ON a.version_id=d.id AND a.ordinal=c.ordinal+1` : ''}
+    WHERE ${visible} AND d.status='ready'
+      ${phrases.length ? 'AND c.id IN (SELECT rowid FROM document_search WHERE document_search MATCH $phrase)' : ''}
+  ), matches AS (
+    SELECT p.*,d.document_id AS id,d.name,d.revision,d.valid_from,
+      row_number() OVER (PARTITION BY p.doc ORDER BY p.pos=0,p.coverage DESC,p.pos,p.chunk) AS sequence
+    FROM pool p JOIN document_versions d ON d.id=p.doc
+    WHERE (p.pos>0 OR p.coverage>=$minimum) ${codes.length ? 'AND p.edges IS NOT NULL' : ''}
+  )
+  SELECT m.id,m.name,m.revision,m.valid_from,m.chunk,c.offset,c.body ${codes.length ? ',m.edges' : ''} FROM matches m
+    JOIN document_chunks c ON c.id=m.cid
+    ORDER BY m.pos=0,m.sequence,m.coverage DESC,instr(lower(m.name),lower($q))>0 DESC,m.pos,m.valid_from DESC,m.cid
+    LIMIT 513`).all(bindings);
+  if (codes.length) for (const row of rows) row.edges = JSON.parse(row.edges);
+  const results = rankPassages(rows.slice(0, 512), q, terms, chunkSize);
   audit(req, 'document.search', event);
-  return { results, version: params.version };
+  const status = indexStatus(params);
+  return { results, version: params.version, ...(status.failed || status.queued ? { index: status } : {}),
+    ...(rows.length > 512 && { truncated: true }) };
 }
 
 export default function registerKnowledge(app) {
@@ -207,9 +233,10 @@ export default function registerKnowledge(app) {
   }));
   app.get(root + '/search', route(search));
   app.get(root + '/:docId', route(req => {
-    const { params, event } = access(req, 'can_read');
+    const { params, event, path, resource } = access(req, 'can_read');
     const doc = getDocument(params, req.params.docId, true);
     audit(req, 'document.read', { ...event, target_id: doc.id });
+    if (path.shared_id && resource.can_write && !doc.imported) doc.can_propose = true;
     return doc;
   }));
   app.get(root + '/:docId/download', route(req => {
@@ -222,14 +249,16 @@ export default function registerKnowledge(app) {
   app.put(root + '/:docId', route(req => mutate(req, 'update')));
   app.delete(root + '/:docId', route(req => mutate(req, 'remove')));
   app.post(root + '/:docId/retry', route(req => {
-    const { params, path, event } = access(req, 'can_write');
+    // A retry rebuilds the selected immutable snapshot, with current write permission.
+    const { params, path, event } = access(req, 'can_write', { retry: true });
     if (path.shared_id) fail(403, '请在来源空间重试');
     const doc = getDocument(params, req.params.docId);
+    if (req.body.revision !== undefined && req.body.revision !== doc.revision) fail(409, '文档修订号不匹配');
     if (doc.status !== 'failed') fail(409, '只有索引失败的文档可以重试');
     db.prepare(`UPDATE document_versions SET status = 'queued', error = NULL, index_user_id = ?
       WHERE tenant_id = ? AND resource_id = ? AND document_id = ? AND revision = ?`)
       .run(req.user.id, params.tenant, params.resource, doc.id, doc.revision);
-    audit(req, 'document.retry', { ...event, target_id: doc.id });
+    audit(req, 'document.retry', { ...event, target_id: doc.id, detail: '修订 ' + doc.revision });
     return { id: doc.id, version: params.version, status: 'queued' };
   }));
 }

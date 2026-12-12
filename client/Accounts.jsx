@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Building2, Check, Copy, FileText, FolderOpen, Share2, UserPlus, UsersRound } from 'lucide-react';
 import { api, Avatar, Confirm, Form, formatTime, Logo, Modal, PageHeader } from './ui.jsx';
+import Ownership, { Handoffs } from './Ownership.jsx';
+import AdminHandoff from './AdminHandoff.jsx';
+import PersonalData from './PersonalData.jsx';
 
 function OidcButton({ token, link, primary, onError }) {
   const [busy, setBusy] = useState(false);
@@ -111,29 +114,32 @@ function InviteForm({ onClose, refresh, oidc }) {
 }
 
 export function UsersPage({ data, refresh, notify }) {
+  const [personal, setPersonal] = useState(false);
   const [invite, setInvite] = useState(false);
+  const [ownership, setOwnership] = useState(null);
   const [confirm, setConfirm] = useState(null);
   const { users, invites, user } = data;
-  function changeStatus(member) {
-    const label = member.active ? '停用' : '启用';
+  function enable(member) {
     setConfirm({
-      title: label + '企业成员', confirmLabel: label,
-      message: member.active ? '停用「' + member.name + '」后，所有登录会话立即失效，待处理的导出和变更将被取消。' :
-        '启用后「' + member.name + '」可重新登录并使用原有空间权限。',
+      title: '启用企业成员', confirmLabel: '启用',
+      message: '启用后「' + member.name + '」可重新登录并使用现有空间权限。等待确认的应急交接将自动撤销。',
       onConfirm: async () => {
         await api('/users/' + member.id, {
-          method: 'PATCH', body: { active: !member.active, version: member.version },
+          method: 'PATCH', body: { active: true, version: member.version },
         });
         await refresh();
-        notify('成员已' + label);
+        notify('成员已启用');
       },
     });
   }
   return <>
     <PageHeader title="企业成员" description={data.tenant.name + ' · ' + users.length + ' 位成员'}>
+      <button className="btn" onClick={() => setPersonal(true)}>个人对话与记忆</button>
       {!!user.is_admin && <button className="btn primary" onClick={() => setInvite(true)}><UserPlus />邀请成员</button>}
     </PageHeader>
     <div className="stack">
+      <Handoffs {...{ data, refresh, notify }} />
+      <AdminHandoff {...{ data, refresh, notify }} />
       {data.oidc && <div className="panel list-item row between">
         <div><strong>我的企业单点登录</strong><div className="muted small-text">
           {data.oidc.linked ? '已绑定 ' + user.email : '请使用已验证邮箱为 ' + user.email + ' 的企业账号。'}
@@ -164,13 +170,18 @@ export function UsersPage({ data, refresh, notify }) {
           <td>{member.is_admin ? '企业管理员' : '成员'}</td>
           <td><span className={member.active ? 'badge green' : 'badge'}>{member.active ? '正常' : '已停用'}</span></td>
           <td className="muted">{formatTime(member.created_at)}</td>
-          <td>{!!user.is_admin && member.id !== user.id &&
-            <button className="btn ghost small" onClick={() => changeStatus(member)}>{member.active ? '停用' : '启用'}</button>}</td>
+          <td>{!!user.is_admin && member.id !== user.id && <div className="gov-actions">
+            {!member.active && <button className="btn small" onClick={() => setOwnership(member)}>空间交接</button>}
+            <button className="btn ghost small" onClick={() => member.active ? setOwnership(member) : enable(member)}>
+              {member.active ? '停用' : '启用'}</button>
+          </div>}</td>
         </tr>)}</tbody>
       </table></div>
       {!!user.is_admin && <small className="muted">企业 ID　{data.tenant.id}</small>}
     </div>
-    {invite && <InviteForm onClose={() => setInvite(false)} refresh={refresh} oidc={data.oidc} />}
-    {confirm && <Confirm {...confirm} onClose={() => setConfirm(null)} />}
+    {personal && <PersonalData close={() => setPersonal(false)} />}
+    {!!user.is_admin && invite && <InviteForm onClose={() => setInvite(false)} refresh={refresh} oidc={data.oidc} />}
+    {!!user.is_admin && ownership && <Ownership member={ownership} {...{ data, refresh, notify }} onClose={() => setOwnership(null)} />}
+    {!!user.is_admin && confirm && <Confirm {...confirm} onClose={() => setConfirm(null)} />}
   </>;
 }

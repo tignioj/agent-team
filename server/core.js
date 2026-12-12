@@ -1,17 +1,21 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const path = process.env.DB_PATH || 'data/team.sqlite';
-if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+if (path !== ':memory:') {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  try { closeSync(openSync(path, 'wx', 0o600)); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+}
 export const db = new DatabaseSync(path);
 db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
 
 export function initialize() {
   db.exec('BEGIN IMMEDIATE');
   try {
-    for (const schema of ['core', 'spaces', 'resources', 'knowledge', 'agents', 'apps', 'connectors', 'oidc', 'sandbox', 'chats']) {
+    for (const schema of ['core', 'spaces', 'resources', 'knowledge', 'agents', 'apps', 'connectors', 'oidc', 'sandbox', 'chats', 'conversations', 'tools']) {
       db.exec(readFileSync(new URL('./' + schema + '.sql', import.meta.url), 'utf8'));
     }
     // Upgrade existing phase-one databases atomically. Preserve legacy KB descriptions.
@@ -21,9 +25,27 @@ export function initialize() {
       return true;
     }
     addColumn('resources', 'deleted_at', 'TEXT');
+    db.exec('CREATE INDEX IF NOT EXISTS local_resource_order ON resources(tenant_id,space_id,updated_at) WHERE deleted_at IS NULL');
+    addColumn('spaces', 'recovery_by', 'TEXT REFERENCES users(id)');
+    addColumn('drafts', 'resolution_note', 'TEXT');
+    addColumn('drafts', 'resolved_at', 'TEXT');
+    addColumn('drafts', 'result_version', 'INTEGER');
+    addColumn('drafts', 'seen_version', 'INTEGER');
+    addColumn('drafts', 'supersedes', 'TEXT REFERENCES drafts(id)');
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS draft_replacement ON drafts(supersedes) WHERE supersedes IS NOT NULL');
+    db.exec('CREATE INDEX IF NOT EXISTS draft_inbox ON drafts(tenant_id,author_id,space_id,grant_id,resolved_at)');
     addColumn('members', 'agent_access', "TEXT NOT NULL DEFAULT 'inherit' CHECK (agent_access IN ('inherit','allow','deny'))");
     addColumn('agent_policies', 'daily_model_calls', 'INTEGER NOT NULL DEFAULT 20000 CHECK(daily_model_calls BETWEEN 1 AND 20000)');
     addColumn('agent_runs', 'stopped_by', 'TEXT REFERENCES users(id)');
+    addColumn('agent_runs', 'interrupted', 'INTEGER NOT NULL DEFAULT 0 CHECK(interrupted IN (0,1))');
+    addColumn('agent_runs', 'stage', "TEXT NOT NULL DEFAULT 'search'");
+    addColumn('agent_runs', 'conversation_id', 'TEXT REFERENCES agent_conversations(id) ON DELETE SET NULL');
+    addColumn('agent_runs', 'tool_result_id', 'TEXT REFERENCES tool_calls(id)');
+    db.exec("CREATE UNIQUE INDEX IF NOT EXISTS pending_tool_result ON agent_runs(tool_result_id) WHERE status='running' AND tool_result_id IS NOT NULL");
+    db.exec("CREATE UNIQUE INDEX IF NOT EXISTS pending_conversation ON agent_runs(conversation_id) WHERE status='running' AND conversation_id IS NOT NULL");
+    addColumn('artifact_citations', 'cited', 'INTEGER CHECK(cited IN (0,1))');
+    addColumn('chat_messages', 'reply_to', 'INTEGER REFERENCES chat_messages(id)');
+    addColumn('chat_messages', 'lineage', "TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(lineage))");
     addColumn('agent_runs', 'use_sandbox', 'INTEGER NOT NULL DEFAULT 0 CHECK(use_sandbox IN (0,1))');
     addColumn('agent_limits', 'allow_script', 'INTEGER NOT NULL DEFAULT 1 CHECK(allow_script IN (0,1))');
     if (addColumn('resource_versions', 'name', 'TEXT')) {
@@ -110,7 +132,12 @@ function decisionLabel(value) {
 // Never hold a SQLite lock across I/O. An async endpoint must re-enter withSession
 // after waiting and re-authorize its operations against the new snapshot.
 export function withSession(req, handler, { publicAccess = false, optionalSession = false } = {}) {
-  db.exec('BEGIN IMMEDIATE');
+  const started = performance.now();
+  try {
+    db.exec('BEGIN IMMEDIATE');
+  } finally {
+    req.beginWait = (req.beginWait ?? 0) + performance.now() - started;
+  }
   try {
     if (!publicAccess) {
       const previous = req.user?.id;
