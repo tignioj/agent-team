@@ -4,6 +4,7 @@ import { context, readVersion, recordVersion, requestedVersion, requireResource 
 import { chunkSize, maxQueryLength } from './indexing.js';
 import { containsCodes, identifiers, minMatches, queryTerms, rankPassages } from './retrieval.ts';
 import { getDocument, listDocuments, visible, indexStatus } from './document-access.js';
+import { wakeQueue } from './job-queue.js';
 
 function access(req, action, { retry = false } = {}) {
   const reading = req.method === 'GET' || req.method === 'HEAD';
@@ -51,6 +52,7 @@ function insertRevision(req, resource, author, version, docId, previous, { name,
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(tenant, resource.id, docId, (previous?.revision ?? 0) + 1, version, scope, name, content,
       Buffer.byteLength(content), hash, author.id, req.user.id);
+  wakeQueue('index');
 }
 
 // Replace one authoritative source snapshot atomically. Close all changed
@@ -259,6 +261,7 @@ export default function registerKnowledge(app) {
       WHERE tenant_id = ? AND resource_id = ? AND document_id = ? AND revision = ?`)
       .run(req.user.id, params.tenant, params.resource, doc.id, doc.revision);
     audit(req, 'document.retry', { ...event, target_id: doc.id, detail: '修订 ' + doc.revision });
+    wakeQueue('index');
     return { id: doc.id, version: params.version, status: 'queued' };
   }));
 }

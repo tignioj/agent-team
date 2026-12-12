@@ -1,4 +1,5 @@
 import registerDrafts, { draftQueue, submitDraft } from './drafts.js';
+import { wakeQueue } from './job-queue.js';
 import { db, route, fail, audit, id, requiredText, checkVersion } from './core.js';
 import {
   context, activeMember, visibleResources, requireResource, ownedResource, requireInputs, recordVersion, readVersion, requestedVersion,
@@ -456,6 +457,7 @@ export default function registerResources(app) {
     `).run(jobId, req.user.tenant_id, resource.id, resource.version, req.user.id,
       path.space_id, path.shared_id, resource.grant_id);
     audit(req, 'export.queue', { ...path, resource_id: resource.id, version: resource.version, target_id: jobId });
+    wakeQueue('export');
     return { id: jobId, status: 'queued' };
   }));
 

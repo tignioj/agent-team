@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { createApp } from './app.js';
 import { startSourceSync } from './connectors.js';
 import { processNextJob } from './resources.js';
+import { queued, startQueue } from './job-queue.js';
 import { startSandboxCleanup } from './sandbox.js';
 import { recoverInterruptedRuns } from './agent-activity.js';
 import { expireToolCalls } from './tools.js';
@@ -35,7 +36,12 @@ if (process.argv.includes('--dev')) {
 }
 
 const timers = [];
-let stopping = false, worker, restart, stopIndexing;
+let stopping = false, worker, restart, indexQueue, exportQueue;
+
+function wakeIndex() {
+  if (worker) worker.postMessage('wake');
+  else indexQueue?.wake();
+}
 
 function startWorker() {
   worker = new Worker(new URL('./index-worker.js', import.meta.url));
@@ -55,13 +61,13 @@ const server = app.listen(port, host, error => {
   timers.push(setInterval(() => {
     try { expireToolCalls(); } catch (error) { console.error('清理过期工具请求失败', error); }
   }, 60000).unref(), startSandboxCleanup(), startSourceSync());
-  timers.push(setInterval(() => {
-    try { processNextJob(); } catch (error) { console.error('导出任务失败', error); }
-  }, 1000).unref());
+  exportQueue = startQueue(processNextJob, '导出任务失败');
+  queued.on('export', exportQueue.wake);
   // An in-memory database is process-local. Only the file-backed service
   // starts an indexing worker with its own connection.
-  if (databasePath === ':memory:') stopIndexing = startIndexing();
+  if (databasePath === ':memory:') indexQueue = startIndexing();
   else startWorker();
+  queued.on('index', wakeIndex);
   console.log('同域已启动 http://' + host + ':' + server.address().port);
 });
 
@@ -71,7 +77,10 @@ function shutdown() {
   server.close();
   timers.forEach(clearInterval);
   clearTimeout(restart);
-  stopIndexing?.();
+  queued.off('index', wakeIndex);
+  if (exportQueue) queued.off('export', exportQueue.wake);
+  exportQueue?.stop();
+  indexQueue?.stop();
   if (worker) {
     worker.ref();
     worker.postMessage('stop');

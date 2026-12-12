@@ -1,6 +1,7 @@
 import { db, audit } from './core.js';
 import { visibleResources } from './resource-access.js';
 import { maxQueryLength } from './retrieval.ts';
+import { isSqliteBusy, startQueue } from './job-queue.js';
 
 export { maxQueryLength };
 export const chunkSize = 800;
@@ -66,7 +67,7 @@ export function processNextIndex() {
       finish(job, split(content), null);
     }
   } catch (err) {
-    if (err.errcode === 5) throw err; // SQLite busy, leave the job queued.
+    if (isSqliteBusy(err)) throw err; // Preserve queued revisions on writer contention.
     console.error('索引构建失败', err);
     finish(job, [], '索引构建失败，请稍后重试');
   }
@@ -74,16 +75,5 @@ export function processNextIndex() {
 }
 
 export function startIndexing() {
-  let timer;
-  function poll() {
-    let more = false;
-    try {
-      more = processNextIndex();
-    } catch (err) {
-      console.error('知识库后台任务失败', err);
-    }
-    timer = setTimeout(poll, more ? 10 : 750);
-  }
-  poll();
-  return () => clearTimeout(timer);
+  return startQueue(processNextIndex, '知识库后台任务失败', 750);
 }

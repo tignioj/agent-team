@@ -1,6 +1,7 @@
 import express from 'express';
 import { db, fail, identify, initialize, route } from './core.js';
 import registerOperations from './operations.js';
+import { isSqliteBusy } from './job-queue.js';
 import registerWorkbench from './workbench.js';
 import registerAccounts from './accounts.js';
 import registerSpaces from './spaces.js';
@@ -111,7 +112,7 @@ export function createApp() {
   app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在' }));
   app.use((error, req, res, next) => {
     if (res.headersSent) return next(error);
-    if (error.code === 'ERR_SQLITE_ERROR' && [5, 6].includes(error.errcode & 255)) {
+    if (isSqliteBusy(error)) {
       req.sqliteBusy = true;
       // A competing WAL writer can prevent BEGIN before authentication.
       // Attribute this sample only if a read-only session lookup still works.
