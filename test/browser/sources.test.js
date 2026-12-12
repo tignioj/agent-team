@@ -146,6 +146,51 @@ test('接入后直接绑定，另一位管理员更新凭据时拦下在途提�
   assert.doesNotMatch(await admin.locator('body').innerText(), /token-[12]/);
 });
 
+test('更新凭据前核对影响范围，拒绝取消他人刚替换的计划，撤权后隐藏更新入口', { timeout: 35000 }, async t => {
+  const { owner, admin, a, root, api, post, local, kb } = await fixture(t);
+  await api(owner, 'PATCH', root + '/members/' + a.id, { role: 'admin', version: 2 });
+  const catalog = root + '/sources';
+  const source = await post(owner, catalog, { name: '政策订阅', kind: 'api', url: 'https://docs.example.org/catalog' });
+  const path = '/resources/' + kb.id + '/connectors';
+  const fields = { ...local, version: 2, source_key: source.id };
+  const connection = await post(owner, path, fields);
+  const plan = path + '/' + connection.id + '/schedule';
+  const schedule = await api(owner, 'PUT', plan, { ...fields, minutes: 45 });
+  await admin.goto('/');
+  await button(admin.getByRole('navigation'), '数据源与 MCP').click();
+  const update = button(admin, '更新凭据');
+  const dialog = admin.getByRole('dialog');
+  await update.click();
+  await dialog.getByText('影响 1 个知识库，取消 1 个定时计划').waitFor();
+  await dialog.getByText(/产品手册.*每 45 分钟/).waitFor();
+  await dialog.getByLabel('新 Bearer 令牌').fill('rotated-test');
+  const target = '**/sources/' + source.id;
+  await admin.route(target, async route => {
+    await api(owner, 'PUT', plan, { ...fields, minutes: 20, schedule_id: schedule.schedule_id });
+    await route.continue();
+  }, { times: 1 });
+  const pending = admin.waitForResponse(target);
+  await button(dialog, '保存凭据').click();
+  assert.equal((await pending).status(), 409);
+  await dialog.waitFor({ state: 'hidden' });
+  const data = await api(owner, 'GET', catalog);
+  assert.equal(data.sources[0].has_token, false);
+  assert.equal(data.connections[0].minutes, 20);
+  await update.click();
+  await dialog.getByText(/产品手册.*每 20 分钟/).waitFor();
+  assert.equal(await dialog.getByLabel('新 Bearer 令牌').inputValue(), '');
+  await admin.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
+  if (process.env.BROWSER_SCREENS) await admin.screenshot({ path: 'output/playwright/source-impact-mobile.png' });
+  await dialog.getByLabel('新 Bearer 令牌').fill('do-not-keep');
+  await api(owner, 'PUT', '/resources/' + kb.id + '/members/' + a.id, { version: 0, access: 'read' });
+  await focus(admin);
+  await dialog.waitFor({ state: 'detached' });
+  await admin.getByText('更新凭据需要管理全部绑定的知识库').waitFor();
+  assert.equal(await update.count(), 0);
+  assert.equal(await admin.locator('input[name=token]').count(), 0);
+});
+
 test('知识库版本未变时独立复查同步计划，新计划替换旧弹窗，撤权后不保留管理内容', { timeout: 35000 }, async t => {
   const { owner, admin, root, a, api, post, kb, local } = await fixture(t);
   await api(owner, 'PATCH', root + '/members/' + a.id, { role: 'admin', version: 2 });

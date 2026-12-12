@@ -1,4 +1,4 @@
-import { audit, checkVersion, db, fail, id, requiredText, route } from './core.js';
+import { audit, checkVersion, db, digest, fail, id, requiredText, route } from './core.js';
 import { activeMember, requireResource } from './resource-access.js';
 import { readToken, sealToken } from './source-credentials.js';
 import { parseSourceUrl } from './source-transport.js';
@@ -69,14 +69,36 @@ function createSource(req, path) {
   return { id: source.id, version: 1 };
 }
 
+// A rotation invalidates every binding and removes every plan. Include the
+// plan identity, even when the replacement uses the same interval. Normal
+// polling, leases and successful syncs must not invalidate a confirmation.
+function activeBindings(tenant, spaceId, sourceId) {
+  return db.prepare(`SELECT c.source_key, c.id, c.resource_id, r.name, c.policy_version, p.id AS schedule_id
+    FROM space_sources s JOIN data_connections c ON c.tenant_id=s.tenant_id AND c.source_key=s.id
+    JOIN resources r ON r.tenant_id=s.tenant_id AND r.id=c.resource_id AND r.space_id=s.space_id
+    LEFT JOIN source_schedules p ON p.connection_id=c.id
+    WHERE s.tenant_id=? AND s.space_id=? AND c.disconnected=0 AND r.deleted_at IS NULL
+      ${sourceId ? 'AND s.id=?' : ''} ORDER BY c.id`).all(tenant, spaceId, ...(sourceId ? [sourceId] : []));
+}
+
+const bindingsVersion = (id, rows) => digest(JSON.stringify([id, rows]));
+
+function withImpact(tenant, spaceId, data) {
+  const visible = new Set(data.libraries.map(kb => kb.id));
+  const grouped = Map.groupBy(activeBindings(tenant, spaceId), row => row.source_key);
+  for (const source of data.sources) {
+    const rows = grouped.get(source.id) ?? [];
+    source.bindings_version = rows.every(row => visible.has(row.resource_id)) ? bindingsVersion(source.id, rows) : null;
+  }
+  return data;
+}
+
 function changeSource(req, path) {
   const tenant = req.user.tenant_id;
   const source = sourceFor(tenant, path.space_id, req.params.sourceId);
   if (!source) fail(404, '本空间未接入该数据源');
   checkVersion(source, req.body.version);
-  const bindings = db.prepare(`SELECT c.id, c.resource_id FROM data_connections c JOIN resources r ON r.id = c.resource_id
-    WHERE c.tenant_id = ? AND c.source_key = ? AND c.disconnected = 0 AND r.space_id = ? AND r.deleted_at IS NULL`)
-    .all(tenant, source.id, path.space_id);
+  const bindings = activeBindings(tenant, path.space_id, source.id);
   const event = { ...path, target_id: source.id, detail: source.kind.toUpperCase() };
   if (req.method === 'DELETE') {
     if (bindings.length) fail(409, '请先从所有知识库断开该数据源');
@@ -84,11 +106,14 @@ function changeSource(req, path) {
     audit(req, 'source.remove', event);
     return;
   }
-  if (Object.keys(req.body).some(k => !['version', 'token'].includes(k))) fail(400, '只能更新数据源凭据');
+  if (Object.keys(req.body).some(k => !['version', 'token', 'bindings_version'].includes(k))) fail(400, '只能更新数据源凭据');
   for (const binding of bindings) {
     if (!requireResource(req.user, path, binding.resource_id).can_manage_connectors) {
       fail(403, '更新凭据需要对所有已绑定的知识库具有管理权限');
     }
+  }
+  if (req.body.bindings_version !== undefined && req.body.bindings_version !== bindingsVersion(source.id, bindings)) {
+    fail(409, '绑定或定时计划已变化，请重新核对更新凭据的影响范围');
   }
   const token = sealToken(source, req.body.token);
   const version = source.version + 1;
@@ -106,7 +131,7 @@ export default function registerCatalog(app, overview) {
   const path = '/api/spaces/:spaceId/sources';
   app.get(path, readView('source.list', req => {
     const event = managementPath(req);
-    return { event, data: overview(req, event) };
+    return { event, data: withImpact(req.user.tenant_id, event.space_id, overview(req, event)) };
   }));
   app.post(path, manager(createSource));
   app.put(path + '/:sourceId', manager(changeSource));

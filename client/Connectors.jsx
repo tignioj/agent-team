@@ -218,7 +218,7 @@ export default function Connectors({ space, resource, context, reload, notify })
   const mutate = (kb, path, values, method = 'POST') => api('/resources/' + kb.id + path, {
     method, body: { ...context, version: kb.version, ...values },
   }).catch(error => {
-    if (error.status === 409 || error.status === 403 || error.status === 404) refresh({ force: true });
+    if ([403, 404, 409].includes(error.status)) refresh({ force: true });
     throw error;
   });
 
@@ -258,7 +258,7 @@ export default function Connectors({ space, resource, context, reload, notify })
   const add = kind => setModal({ type: 'add', kind });
   const createServer = publishable.length ? () => setModal({ type: 'server', libraries: publishable }) : undefined;
   return <div className={space ? 'kb-services space-services' : 'kb-services'}>
-    {space && <SourceCatalog url={catalogUrl} {...{ sources, libraries, connections, add, createServer, done }}
+    {space && <SourceCatalog url={catalogUrl} {...{ sources, libraries, connections, add, createServer, done, refresh, notify }}
       bind={(source, options) => setModal({ type: 'bind', sources: [source], libraries: options })} />}
     {manage && (!space || !!connections.length) && <section className={space ? 'panel' : undefined}>
       <div className="row between list-item">

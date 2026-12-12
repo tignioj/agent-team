@@ -34,6 +34,41 @@ test('凭据轮换不改变知识库版本，旧页面不能新建计划、绑�
   await api('POST', target, { ...original, source_version: 2, version: 1 });
 });
 
+test('凭据更新复查所有受影响的绑定和计划，保持原凭据与新计划直到管理员重新确认', async t => {
+  const { owner, request, local, root, kb, create } = await workspace(t, 'source-impact');
+  const api = (...args) => request(owner, ...args);
+  const catalog = root + '/sources';
+  const { id } = await api('POST', catalog, { name: '政策', kind: 'api', url: 'https://docs.example.org/articles' });
+  const revision = async () => (await api('GET', catalog)).sources[0].bindings_version;
+  const rotate = (bindings_version, status = 409) => api('PUT', catalog + '/' + id,
+    { version: 1, token: 'new-key', bindings_version }, status);
+  const before = await revision();
+  const fields = { ...local, version: 2, source_key: id, source_version: 1 };
+  const path = '/resources/' + kb.id + '/connectors';
+  const connection = await api('POST', path, fields);
+  await rotate(before);
+  const first = await revision();
+  const other = await create('kb', '其他资料');
+  await api('POST', '/resources/' + other.id + '/connectors', { ...fields, version: 1 });
+  await rotate(first);
+  const bound = await revision();
+  const schedule = path + '/' + connection.id + '/schedule';
+  const prior = await api('PUT', schedule, { ...fields, minutes: 30 });
+  await rotate(bound);
+  const scheduled = await revision();
+  const fresh = await api('PUT', schedule, { ...fields, minutes: 30, schedule_id: prior.schedule_id });
+  await rotate(scheduled);
+  const data = await api('GET', catalog);
+  assert.equal(data.sources[0].version, 1);
+  assert.equal(data.sources[0].has_token, false);
+  assert.equal(data.connections.find(c => c.id === connection.id).schedule_id, fresh.schedule_id);
+  assert.equal(data.sources[0].bindings_version, await revision());
+  await rotate(data.sources[0].bindings_version, 200);
+  const after = await api('GET', catalog);
+  assert.equal(after.sources[0].version, 2);
+  assert.ok(after.connections.every(c => c.schedule_id === null && c.source_version === 2));
+});
+
 test('空间目录独立于知识库和部署，隔离企业、空间、来源地址与管理权限', async t => {
   const { account, call, db } = await setup(t);
   const enterprise = account('tenant@catalog.test', '企业管理员');
@@ -108,6 +143,7 @@ test('空间目录独立于知识库和部署，隔离企业、空间、来源�
   assert.deepEqual(restricted.libraries, []);
   assert.deepEqual(restricted.endpoints, []);
   assert.deepEqual(restricted.connections, []);
+  assert.equal(restricted.sources[0].bindings_version, null, '不能管理全部绑定时不返回隐藏知识库的变化标识');
   await manage('DELETE', kb + '/mcp/' + published.id, local, 403);
   await manage('PUT', path, { version: 2, token: 'denied' }, 403);
   await manage('POST', kb + '/mcp', { ...local, name: '本地服务' }, 403);

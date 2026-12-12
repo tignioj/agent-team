@@ -38,8 +38,11 @@ export function AddSourceDialog({ kind, close, save }) {
   </Modal>;
 }
 
-function UpdateCredential({ source, close, save }) {
+function UpdateCredential({ source, libraries, connections, close, save }) {
   const [clear, setClear] = useState(false);
+  const affected = connections.filter(c => c.source_key === source.id);
+  const plans = affected.filter(c => c.schedule_id).length;
+  const names = new Map(libraries.map(kb => [kb.id, kb.name]));
   return <Modal title="更新凭据" onClose={close}>
     <Form submitLabel={clear ? '清除凭据' : '保存凭据'} onCancel={close}
       onSave={values => save(clear ? '' : values.token)}>
@@ -48,7 +51,12 @@ function UpdateCredential({ source, close, save }) {
       {(source.has_token || source.needs_token) && <label className="row">
         <input type="checkbox" checked={clear} onChange={e => setClear(e.target.checked)} />清除凭据，改用匿名访问
       </label>}
-      {source.in_use && <p className="red-text">更新后会取消该数据源的全部定时计划，已同步的文档需重新同步成功后才能访问。</p>}
+      {source.in_use && <div className="credential-impact">
+        <strong>影响 {affected.length} 个知识库{plans > 0 && '，取消 ' + plans + ' 个定时计划'}</strong>
+        <ul>{affected.map(c => <li key={c.id}>{names.get(c.resource_id)} · {c.required ? '必需' : '可选'}
+          {' · '}{c.share ? '可随知识库共享' : '仅本空间'} · {c.schedule_id ? '每 ' + c.minutes + ' 分钟' : '手动同步'}</li>)}</ul>
+        <p className="red-text">更新后正在运行的同步无法提交，已同步的文档会暂停访问。请用新凭据重新同步并按需恢复计划。</p>
+      </div>}
     </Form>
   </Modal>;
 }
@@ -61,18 +69,27 @@ export function AddSourceButtons({ add, small = false }) {
   </>;
 }
 
-export default function SourceCatalog({ url, sources, libraries, connections, add, bind, createServer, done }) {
+export default function SourceCatalog({ url, sources, libraries, connections, add, bind, createServer, done, refresh, notify }) {
   const [modal, setModal] = useState(null);
   const close = () => setModal(null);
   const source = modal?.source;
+  const current = source && sources.find(item => item.id === source.id);
+  const stale = source && (!current || current.version !== source.version || current.bindings_version !== source.bindings_version);
   useEffect(() => {
-    if (!source) return;
-    const current = sources.find(item => item.id === source.id);
-    if (!current || current.version !== source.version || current.in_use !== source.in_use) setModal(null);
-  }, [source, sources]);
+    if (!stale) return;
+    setModal(null);
+    notify('数据源、绑定或定时计划已变化，请重新核对影响范围', 'error');
+  }, [stale, notify]);
   const bound = new Set(connections.map(c => c.source_key + '/' + c.resource_id));
   async function change(method, token) {
-    await api(url + '/' + source.id, { method, body: { version: source.version, token } });
+    const body = { version: source.version, token };
+    if (method === 'PUT') body.bindings_version = source.bindings_version;
+    try {
+      await api(url + '/' + source.id, { method, body });
+    } catch (error) {
+      if ([403, 404, 409].includes(error.status)) refresh({ force: true });
+      throw error;
+    }
     close();
     done(method === 'DELETE' ? '已删除数据源' : '已更新凭据');
   }
@@ -104,8 +121,9 @@ export default function SourceCatalog({ url, sources, libraries, connections, ad
             {choices.length || !libraries.length ? <button className="btn small" disabled={item.needs_token || !choices.length}
               onClick={() => bind(item, choices)}><BookPlus />绑定知识库</button>
               : <span className="badge green">已全部绑定</span>}
-            <button className="btn small" onClick={() => setModal({ type: 'credential', source: item })}>
-              <KeyRound />更新凭据</button>
+            {item.bindings_version === null ? <small className="muted">更新凭据需要管理全部绑定的知识库</small> :
+              <button className="btn small" onClick={() => setModal({ type: 'credential', source: item })}>
+                <KeyRound />更新凭据</button>}
             {!item.in_use && <button className="text-btn red-text"
               onClick={() => setModal({ type: 'delete', source: item })}>删除</button>}
           </div>
@@ -113,8 +131,9 @@ export default function SourceCatalog({ url, sources, libraries, connections, ad
       })}
       {!libraries.length && <p className="muted list-item">暂无可管理的知识库。请在「资源库」新建知识库后再绑定数据源或创建 MCP Server。</p>}
     </section>
-    {modal?.type === 'credential' && <UpdateCredential {...{ source, close }} save={token => change('PUT', token)} />}
-    {modal?.type === 'delete' && <Confirm title="删除数据源" confirmLabel="删除" onClose={close}
+    {!stale && modal?.type === 'credential' && <UpdateCredential {...{ source, libraries, connections, close }}
+      save={token => change('PUT', token)} />}
+    {!stale && modal?.type === 'delete' && <Confirm title="删除数据源" confirmLabel="删除" onClose={close}
       message={'确定删除「' + source.name + '」及其凭据吗？'} onConfirm={() => change('DELETE')} />}
   </>;
 }
