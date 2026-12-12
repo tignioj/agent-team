@@ -4,6 +4,7 @@ import { evaluate } from '../test/evaluation/exercise.js';
 import { answerPacket, withAnswers } from '../test/evaluation/answers.js';
 import { applyReviews, reviewSheet, summarize } from '../test/evaluation/score.js';
 import { parseAliases } from '../shared/search-aliases.ts';
+import { reviewBytes } from '../shared/business-review.ts';
 
 async function json(path, maxKiB) {
   const file = await open(path, 'r');
@@ -11,7 +12,7 @@ async function json(path, maxKiB) {
     const stat = await file.stat();
     const size = maxKiB >= 1024 ? (maxKiB / 1024) + ' MiB' : maxKiB + ' KiB';
     if (!stat.isFile() || stat.size > maxKiB * 1024) throw new Error('请输入不超过 ' + size + ' 的 JSON 文件');
-    try { return JSON.parse(await file.readFile('utf8')); }
+    try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await file.readFile())); }
     catch { throw new Error('无法读取 JSON 文件，请检查编码和格式'); }
   } finally { await file.close(); }
 }
@@ -103,13 +104,13 @@ async function main() {
   const aliases = values.aliases === undefined ? [] : parseAliases(await json(values.aliases, 64));
   if (values.aliases !== undefined && !aliases.length) throw new Error('请提供至少一组检索用语');
   const run = await evaluate(suite, { ...options, aliases });
-  if (answers) run.rows = withAnswers(run.rows, await json(answers, 32 * 1024));
-  if (read) applyReviews(run.rows, await json(read, 32 * 1024));
+  if (answers) run.rows = withAnswers(run.rows, await json(answers, reviewBytes / 1024));
+  if (read) applyReviews(run.rows, await json(read, reviewBytes / 1024));
   const stats = report(run);
   if (aliases.length) stats.comparison = compare((await evaluate(suite, options)).rows, run.rows);
   if (write || packet) {
     const output = JSON.stringify(packet ? answerPacket(run.rows) : reviewSheet(run.rows), null, 2) + '\n';
-    if (Buffer.byteLength(output) > 32 * 1024 * 1024) throw new Error('表格过大，请按团队或分组导出');
+    if (Buffer.byteLength(output) > reviewBytes) throw new Error('表格过大，请按团队或分组导出');
     await writeFile(write || packet, output, { flag: 'wx', mode: 0o600 });
   }
   if (values.json) console.log(JSON.stringify(stats, null, 2));

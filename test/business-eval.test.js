@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import suite from './fixtures/business.json' with { type: 'json' };
 import { evaluate } from './evaluation/exercise.js';
 import { applyReviews, assess, reviewSheet, summarize, validateSuite } from './evaluation/score.js';
+import { reviewError, sheetError } from '../shared/business-review.ts';
 
 test('产品和售后分别按可见版本检索，区分文档召回、完整片段、证据不足、过期和撤权', async () => {
   const { rows, calls, controls, published, version } = await evaluate(suite, { group: 'all' });
@@ -15,6 +16,7 @@ test('产品和售后分别按可见版本检索，区分文档召回、完整�
   assert.equal(published, 18);
   assert.equal(version, 19);
   const stats = summarize(rows);
+  assert.equal(sheetError(reviewSheet(rows)), '');
   assert.deepEqual([stats.count, stats.answerable, stats.negative, stats.passages], [48, 32, 16, 37]);
   assert.ok(stats.complete >= 30 && stats.covered >= 35 && stats.recall5 >= 0.8);
   assert.equal(stats.byReason.absent.empty, 4);
@@ -35,6 +37,27 @@ test('产品和售后分别按可见版本检索，区分文档召回、完整�
   const dev = summarize(rows.filter(r => r.sample.split === 'dev'));
   assert.equal(dev.count, 32);
   assert.equal(dev.negative, 10);
+});
+
+test('复核页面拒绝缺字段、重复题、未完成判定、重复事实和未引用编号', () => {
+  const sample = { ...suite.cases[0], mode: 'hybrid', version: 19, access: 'local-owner', answer: '两年 [1]',
+    references: [{ doc: 'home', revision: 1, offset: 0, length: 2, snippet: '两年', cited: true },
+      { doc: 'office', revision: 1, offset: 2, length: 2, snippet: '三年', cited: false }] };
+  const good = reviewSheet([{ sample }]);
+  assert.equal(sheetError(good), '');
+  assert.match(sheetError(reviewSheet([{ sample },{ sample }])), /第 2 题/);
+  for (const changed of [{ references: [true] }, { required: ['wrong'] }, { imported: { blocks: [] } },
+    { reason: 'absent' }, { answer: { text: 'wrong' } }, { team: 'support' }, { q: '\ud800' }]) {
+    assert.match(sheetError(reviewSheet([{ sample: { ...sample, ...changed } }])), /格式错误/);
+  }
+  const fact = { claim: '两年', citations: [1], supported: true };
+  const judge = (...facts) => reviewError({ decision: 'answered', facts }, sample.references);
+  assert.equal(judge(fact), '');
+  assert.match(judge({ ...fact, supported: null }), /未判断/);
+  assert.match(judge(fact, { ...fact, claim: '两年 ' }), /重复/);
+  for (const citations of [[1,1], [1,2], ['1'], [0], []]) assert.ok(judge({ ...fact, citations }));
+  good.entries[0].review = { decision: 'answered', facts: [] };
+  assert.match(sheetError(good), /至少核对/);
 });
 
 test('片段覆盖要求可见引用、正确修订与原文，跨文档答案缺一段即不完整', () => {

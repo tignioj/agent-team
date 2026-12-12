@@ -1,11 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
+import { reasons as reasonLabels, reviewError } from '../../shared/business-review.ts';
 
 const check = (valid, message) => { if (!valid) throw new Error(message); };
-const text = (value, limit) => typeof value === 'string' && value.trim() && value.length <= limit && !value.includes('\0');
+const text = (value, limit) => typeof value === 'string' && value.trim() && value.length <= limit &&
+  !value.includes('\0') && value.isWellFormed();
 const key = value => typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(value);
 const only = (obj, allowed) => !!obj && typeof obj === 'object' && !Array.isArray(obj)
   && Object.keys(obj).every(k => allowed.includes(k));
-const reasons = ['absent', 'insufficient', 'restricted', 'unpublished'];
+const reasons = Object.keys(reasonLabels);
 
 export function revision(doc, team) {
   if (team === 'support' && doc.local) return null;
@@ -84,27 +86,19 @@ export function reviewSheet(rows) {
 // A review may only be applied to the same question, path, mode, publication,
 // answer and numbered citations. Run IDs and elapsed times vary per replay.
 export function applyReviews(rows, sheet) {
-  check(sheet?.format === 1 && Array.isArray(sheet.entries) && sheet.entries.length === rows.length, '复核表格式或题数不符');
+  check(only(sheet, ['format','entries']) && sheet.format === 1 && Array.isArray(sheet.entries) &&
+    sheet.entries.length === rows.length, '复核表格式或题数不符');
   const remaining = new Map(rows.map(row => [row.sample.id, row]));
   const changes = [];
   for (const entry of sheet.entries) {
     const row = remaining.get(entry?.sample?.id);
-    check(row && isDeepStrictEqual(row.sample, entry.sample), '题目、版本、检索配置、答案或引用发生变化，请重新生成复核表');
+    check(row && only(entry, ['sample','review']) && isDeepStrictEqual(row.sample, entry.sample),
+      '题目、版本、检索配置、答案或引用发生变化，请重新生成复核表');
     const { sample, review } = entry;
     remaining.delete(sample.id);
     if (review === null) continue;
-    const error = sample.id + ' 复核标记无效';
-    check(only(review, ['decision','facts','note']) && ['answered','declined','unclear'].includes(review.decision)
-      && (review.note === undefined || text(review.note, 500)) && Array.isArray(review.facts) && review.facts.length <= 100, error);
-    check(review.decision !== 'answered' || review.facts.length > 0, error);
-    const seen = new Set();
-    for (const fact of review.facts) {
-      check(only(fact, ['claim','citations','supported']) && text(fact.claim, 1000) && !seen.has(fact.claim)
-        && typeof fact.supported === 'boolean' && Array.isArray(fact.citations)
-        && fact.citations.every(n => Number.isInteger(n) && n > 0 && sample.references[n-1]?.cited)
-        && (!fact.supported || fact.citations.length > 0), error);
-      seen.add(fact.claim);
-    }
+    const issue = reviewError(review, sample.references);
+    check(!issue, sample.id + ' 复核标记无效 · ' + issue);
     changes.push([row, review]);
   }
   for (const [row, review] of changes) row.review = review;
