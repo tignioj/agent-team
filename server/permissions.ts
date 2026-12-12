@@ -29,12 +29,15 @@ export function permissions(member: Member, row: Flags, shared: boolean, inputsD
   const write = custom ? row.local_access === 'write' : !viewer;
   const download = custom ? !!row.local_download : !viewer;
   const can_write = shared ? !viewer && write && row.grant_access === 'write' : write;
+  const can_read = (!custom || !!row.local_read) && (!shared || !!row.grant_read);
+  const manager = !shared && (owner || member.role === 'admin');
   const run = custom ? !!row.local_run : !viewer || member.agent_access === 'allow';
   return {
     can_write,
-    can_review: !shared && can_write && (owner || member.role === 'admin'),
+    can_review: manager && can_write,
+    can_manage_connectors: row.kind === 'kb' && manager && can_write && can_read,
     can_search: (!custom || !!row.local_search) && (!shared || !!row.grant_search),
-    can_read: (!custom || !!row.local_read) && (!shared || !!row.grant_read),
+    can_read,
     can_download: inputsDownloadable && (shared ? (!custom || download) && !!row.grant_download : download),
     can_configure: row.kind === 'agent' && !shared && can_write && !viewer && (owner || !row.agent_locked),
     can_run: row.kind === 'agent' && !!row.agent_enabled && (owner || member.agent_access !== 'deny')

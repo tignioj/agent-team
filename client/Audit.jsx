@@ -19,7 +19,8 @@ const operations = {
   'tool.call': '外部工具调用', 'tool.configure': '调整工具状态',
   'tool.reconcile': '核对外部写入',
   'agent.policy': '调整运行策略', 'app.deploy': '部署应用', 'app.rollback': '回滚应用',
-  'app.stop': '停止应用', 'app.query': '查询应用', 'source.create': '接入数据源', 'source.start': '开始同步',
+  'app.stop': '停止应用', 'app.query': '查询应用', 'source.create': '绑定数据源', 'source.start': '开始同步',
+  'source.register': '接入空间数据源', 'source.credential': '更新数据源凭据', 'source.remove': '删除空间数据源',
   'source.schedule': '设置定时同步', 'source.unschedule': '停止定时同步', 'agent.limits': '调整 Agent 能力上限',
   'source.sync': '同步资料', 'source.failed': '同步失败', 'source.disconnect': '断开数据源',
   'mcp.create': '创建 MCP 服务', 'mcp.stop': '停用 MCP 服务', 'mcp.issue': '签发 MCP 令牌',
@@ -53,6 +54,10 @@ const terms = {
 };
 
 const requests = {
+  'GET /api/spaces/:spaceId/sources': '查看空间数据源与 MCP 服务', 'POST /api/spaces/:spaceId/sources': '接入空间数据源',
+  'PUT /api/spaces/:spaceId/sources/:sourceId': '更新数据源凭据', 'DELETE /api/spaces/:spaceId/sources/:sourceId': '删除空间数据源',
+  'POST /api/resources/:id/connectors': '绑定数据源', 'DELETE /api/resources/:id/connectors/:connectionId': '断开数据源',
+  'POST /api/resources/:id/mcp': '创建 MCP 服务', 'DELETE /api/resources/:id/mcp/:endpointId': '停用 MCP 服务',
   'GET /api/spaces/:spaceId/sandbox': '查看沙箱配置', 'PUT /api/spaces/:spaceId/sandbox': '修改沙箱配置',
   'GET /api/spaces/:spaceId/chats': '查看群聊列表', 'POST /api/spaces/:spaceId/chats': '创建群聊',
   'GET /api/spaces/:spaceId/chats/options': '查看群聊候选成员',

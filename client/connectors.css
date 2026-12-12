@@ -5,3 +5,10 @@
 .kb-services .text-btn { font-size: 13px; }
 .kb-services .text-btn.red-text { color: #b82b32; }
 .kb-tabs { flex-wrap: wrap; }
+.space-services > section + section { margin-top: 16px; }
+.space-services .row > strong { margin-bottom: 0; }
+.kb-services:not(.space-services) > section + section { border-top: 1px solid var(--line); }
+@media (max-width: 470px) {
+  .space-services .page-header > .row { display: grid; grid-template-columns: 2fr 3fr; width: 100%; }
+  .space-services .page-header .primary { grid-column: 1 / -1; }
+}

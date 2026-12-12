@@ -163,6 +163,9 @@ function setMemberAccess(req) {
       can_search = excluded.can_search, can_read = excluded.can_read, can_run = excluded.can_run, version = version + 1
   `).run(user.tenant_id, resource.id, resource.space_id, params.userId, access, download, search, read, run);
   cancelWork(user.tenant_id, 'space_id = ? AND resource_id = ?', [resource.space_id, resource.id], params.userId);
+  if (access !== 'inherit' && (access !== 'write' || !read)) {
+    db.prepare('DELETE FROM source_schedules WHERE resource_id = ? AND owner_id = ?').run(resource.id, params.userId);
+  }
   audit(req, 'resource.acl', {
     space_id: resource.space_id, resource_id: resource.id, target_id: params.userId,
     version: resource.version, detail: permissionDetail(resource, access, download, search, read, run),
@@ -283,6 +286,8 @@ export function revokeParticipation(req, hubId, spaceId) {
 export function revokeMember(req, spaceId, userId, preserve = false, role = null) {
   const tenantId = req.user.tenant_id;
   cancelWork(tenantId, 'space_id = ?', [spaceId], userId);
+  db.prepare(`DELETE FROM source_schedules WHERE tenant_id = ? AND owner_id = ?
+    AND resource_id IN (SELECT id FROM resources WHERE space_id = ?)`).run(tenantId, userId, spaceId);
   if (!preserve) {
     db.prepare('DELETE FROM resource_acl WHERE tenant_id = ? AND space_id = ? AND user_id = ?')
       .run(tenantId, spaceId, userId);

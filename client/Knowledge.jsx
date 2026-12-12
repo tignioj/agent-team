@@ -180,7 +180,7 @@ function Documents({ resource, context, reload, notify, base, query, tab, setTab
           <Search />检索测试</button>}
         {(shared || resource.version === resource.versions[0]?.version) &&
           <button className="btn small ghost" aria-pressed={tab === 'connect'} onClick={() => setTab('connect')}>
-            <Plug />{resource.can_manage ? '数据源与 MCP' : 'MCP 服务'}</button>}
+            <Plug />{resource.can_manage_connectors ? '数据源与 MCP' : 'MCP 服务'}</button>}
       </div>
       {resource.can_write && tab !== 'connect' && <div className="row">
         <button className="btn small" onClick={() => setModal({ mode: 'create', version: resource.version })}><FilePlus2 />新建文档</button>
@@ -247,6 +247,6 @@ export default function Knowledge(props) {
   // A local KB revision does not invalidate an in-memory draft. A changed
   // publication or permission boundary must discard previously visible text.
   const key = [base, context.shared_id && query, resource.grant_id, resource.can_manage, resource.can_write,
-    resource.can_read, resource.can_search, resource.can_download].join('|');
+    resource.can_read, resource.can_search, resource.can_download, resource.can_manage_connectors].join('|');
   return <Documents key={key} base={base} query={query} tab={tab} setTab={setTab} {...props} />;
 }

@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import test from 'node:test';
+import { mockSourceHosts } from './fixtures/source-hosts.js';
 import { setup } from './helpers.js';
 
-test('仅按所有者授权定时同步，在每次网络操作和写入时复查授权', async t => {
+test('所有者和管理员可授权定时同步，在每次网络操作和写入时复查授权', async t => {
   const { account, call, db } = await setup(t);
   const { processNextSource } = await import('../server/source-sync.js');
   const owner = account('schedule@owner.example', '所有者');
@@ -30,16 +31,15 @@ test('仅按所有者授权定时同步，在每次网络操作和写入时复�
     res.end(JSON.stringify(paused ? { documents: [row], nextCursor: 'part2' } : [row]));
   }).listen(0, '127.0.0.1');
   await once(upstream, 'listening');
-  const saved = process.env.CONNECTOR_SOURCES;
   t.after(() => new Promise(resolve => {
     paused?.release.resolve();
-    if (saved === undefined) delete process.env.CONNECTOR_SOURCES;
-    else process.env.CONNECTOR_SOURCES = saved;
     upstream.close(resolve);
   }));
-  const source = { id: 'feed', kind: 'api', ...local, url: 'http://127.0.0.1:' + upstream.address().port };
-  process.env.CONNECTOR_SOURCES = JSON.stringify([source]);
-  const connect = await call(owner.cookie, 'POST', directory, { ...local, version: 1, source_key: 'feed' });
+  mockSourceHosts(t, { 'docs.example.org': 'http://127.0.0.1:' + upstream.address().port });
+  const source = await call(manager.cookie, 'POST', path + '/sources', {
+    name: '手册来源', kind: 'api', url: 'https://docs.example.org/feed',
+  });
+  const connect = await call(manager.cookie, 'POST', directory, { ...local, version: 1, source_key: source.id });
   const endpoint = directory + '/' + connect.id;
   const schedule = endpoint + '/schedule';
   const params = { ...local, version: 1, minutes: 5 };
@@ -50,7 +50,6 @@ test('仅按所有者授权定时同步，在每次网络操作和写入时复�
   await t.test('默认不执行，启用后持久化，变更须校验计划标识', async () => {
     assert.equal(await processNextSource(), false);
     assert.equal((await overview()).schedule_id, null);
-    await call(manager.cookie, 'PUT', schedule, params, 403);
     for (const minutes of [0, 4, 5.5, '10', 10081]) {
       await call(owner.cookie, 'PUT', schedule, { ...params, minutes }, 400);
     }
@@ -59,11 +58,13 @@ test('仅按所有者授权定时同步，在每次网络操作和写入时复�
     assert.equal(await processNextSource(), false);
     assert.equal(requests, 0);
     await call(owner.cookie, 'PUT', schedule, params, 409);
-    current = await call(owner.cookie, 'PUT', schedule, { ...params, minutes: 10, schedule_id: first.schedule_id });
+    current = await call(manager.cookie, 'PUT', schedule, { ...params, minutes: 10, schedule_id: first.schedule_id });
     await call(owner.cookie, 'DELETE', schedule, { ...params, schedule_id: first.schedule_id }, 409);
     (await import('../server/core.js')).initialize();
     assert.equal((await overview()).minutes, 10);
     assert.equal(state().id, current.schedule_id);
+    const handoff = await call(owner.cookie, 'GET', '/users/' + owner.id + '/ownership');
+    assert.equal(handoff.spaces[0].schedules, 1);
   });
 
   await t.test('多次领取只执行一次，失败会暂停访问并延长重试，恢复后重置间隔', async () => {
@@ -76,7 +77,7 @@ test('仅按所有者授权定时同步，在每次网络操作和写入时复�
     assert.equal(await processNextSource(), false);
     const event = db.prepare("SELECT * FROM audit_events WHERE action = 'source.sync'").get();
     assert.equal(event.executor, 'worker');
-    assert.equal(event.user_id, owner.id);
+    assert.equal(event.user_id, manager.id);
     mode = 'error';
     for (const minutes of [20, 40]) {
       due();
@@ -119,13 +120,43 @@ test('仅按所有者授权定时同步，在每次网络操作和写入时复�
     await interrupt(() => call(owner.cookie, 'DELETE', schedule, { ...params, schedule_id: current.schedule_id }));
   });
 
+  await t.test('管理员失去原文或写入权限会中止同步，恢复权限不会复活计划', async () => {
+    const acl = '/resources/' + kb.id + '/members/' + manager.id;
+    await call(manager.cookie, 'PUT', schedule, params);
+    await interrupt(() => call(owner.cookie, 'PUT', acl, { version: 0, access: 'write', can_read: false }));
+    await call(manager.cookie, 'PUT', schedule, params, 403);
+    await call(owner.cookie, 'PUT', acl, { version: 1, access: 'inherit' });
+    await call(manager.cookie, 'PUT', schedule, params);
+    await call(owner.cookie, 'PUT', acl, { version: 2, access: 'read' });
+    await call(manager.cookie, 'PUT', schedule, params, 403);
+    await call(owner.cookie, 'PUT', acl, { version: 3, access: 'inherit' });
+    assert.equal(state(), undefined);
+  });
+
+  await t.test('管理员降级或退出后，之前创建的计划不再有效', async () => {
+    const member = path + '/members/' + manager.id;
+    await call(manager.cookie, 'PUT', schedule, params);
+    await interrupt(() => call(owner.cookie, 'PATCH', member, { version: 2, role: 'editor' }));
+    await call(manager.cookie, 'PUT', schedule, params, 403);
+    await call(owner.cookie, 'PATCH', member, { version: 3, role: 'admin' });
+    await call(manager.cookie, 'PUT', schedule, params);
+    await call(manager.cookie, 'DELETE', member, { version: 4 });
+    await call(owner.cookie, 'POST', path + '/members', { user_id: manager.id, role: 'admin' });
+    assert.equal(state(), undefined);
+  });
+
+  await t.test('更换空间数据源凭据时取消运行中的计划并阻止分页', async () => {
+    await call(owner.cookie, 'PUT', schedule, params);
+    await interrupt(() => call(manager.cookie, 'PUT', path + '/sources/' + source.id, { version: 1, token: 'new-token' }));
+  });
+
   await t.test('旧所有者的任务不会在所有权转移或账号恢复后重新生效', async () => {
     await call(owner.cookie, 'PUT', schedule, params);
     await interrupt(async () => {
-      await call(owner.cookie, 'POST', path + '/transfer', { to_user_id: manager.id, version: 2 });
-      await call(manager.cookie, 'POST', path + '/transfer/accept', { version: 3 });
+      const { version } = (await call(owner.cookie, 'GET', '/spaces')).spaces[0];
+      await call(owner.cookie, 'POST', path + '/transfer', { to_user_id: manager.id, version });
+      await call(manager.cookie, 'POST', path + '/transfer/accept', { version: version + 1 });
     });
-    await call(owner.cookie, 'PUT', schedule, params, 403);
     await call(manager.cookie, 'PUT', schedule, params);
     await call(owner.cookie, 'PATCH', '/users/' + manager.id, { version: 1, active: false });
     await call(owner.cookie, 'PATCH', '/users/' + manager.id, { version: 2, active: true });
@@ -139,13 +170,10 @@ test('定时同步限制空间计划数和全局并发，来源取消、失效�
   const { processNextSource } = await import('../server/source-sync.js');
   const { cookie } = account('schedule@limits.example', '计划');
   const local = { space_id: (await call(cookie, 'POST', '/spaces', { name: '并发控制' })).id };
-  const source = { id: 'limited', ...local, kind: 'api', url: 'https://example.invalid/feed' };
-  const saved = process.env.CONNECTOR_SOURCES;
-  t.after(() => {
-    if (saved === undefined) delete process.env.CONNECTOR_SOURCES;
-    else process.env.CONNECTOR_SOURCES = saved;
-  });
-  process.env.CONNECTOR_SOURCES = JSON.stringify([source]);
+  const catalog = '/spaces/' + local.space_id + '/sources';
+  const register = name => call(cookie, 'POST', catalog, { name, kind: 'api', url: 'https://docs.example.org/' + name });
+  const first = await register('first');
+  const second = await register('second');
   const params = { ...local, version: 1, minutes: 60 };
   const bases = [];
   const jobs = [];
@@ -153,12 +181,13 @@ test('定时同步限制空间计划数和全局并发，来源取消、失效�
   for (let i = 0; i < 11; i++) {
     const kb = await call(cookie, 'POST', '/resources', { ...local, kind: 'kb', name: '资料' + i, content: '' });
     const root = '/resources/' + kb.id;
-    const source = await call(cookie, 'POST', root + '/connectors', { ...params, source_key: 'limited' });
-    const job = root + '/connectors/' + source.id;
+    const source = i === 5 || i === 6 ? second : first;
+    const connection = await call(cookie, 'POST', root + '/connectors', { ...params, source_key: source.id });
+    const job = root + '/connectors/' + connection.id;
     await call(cookie, 'PUT', job + '/schedule', params, i === 10 ? 429 : 200);
     bases.push(root);
     jobs.push(job);
-    ids.push(source.id);
+    ids.push(connection.id);
   }
   const count = () => db.prepare('SELECT count(*) AS n FROM source_schedules').get().n;
   db.prepare('UPDATE data_connections SET syncing_until = ? WHERE id IN (?,?,?,?)').run(Date.now() + 10000, ...ids.slice(0, 4));
@@ -166,13 +195,13 @@ test('定时同步限制空间计划数和全局并发，来源取消、失效�
   assert.equal(await processNextSource(), false);
   await call(cookie, 'POST', jobs[5] + '/sync', params, 429);
   db.exec('UPDATE data_connections SET syncing_until = NULL');
-  delete process.env.CONNECTOR_SOURCES;
+  await call(cookie, 'PUT', catalog + '/' + second.id, { version: 1, token: 'new-token' });
   assert.equal(await processNextSource(), false);
-  assert.equal(count(), 9);
+  assert.equal(count(), 8);
   await call(cookie, 'DELETE', bases[0], params);
   await call(cookie, 'DELETE', jobs[1], params);
-  assert.equal(count(), 7);
-  process.env.CONNECTOR_SOURCES = JSON.stringify([source]);
+  assert.equal(count(), 6);
+  await call(cookie, 'PUT', jobs[5] + '/schedule', params);
   await call(cookie, 'PUT', jobs[10] + '/schedule', params);
   assert.equal(count(), 8);
 });

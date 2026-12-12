@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import test from 'node:test';
+import { mockSourceHosts } from './fixtures/source-hosts.js';
 import { setup } from './helpers.js';
 
 test('同步受控来源和发布只读 MCP 服务', async t => {
@@ -28,14 +29,7 @@ test('同步受控来源和发布只读 MCP 服务', async t => {
   const docs = kb + '/documents';
   const path = kb + '/connectors';
   const server = kb + '/mcp';
-  const oldSources = process.env.CONNECTOR_SOURCES;
-  const oldSecret = process.env.TEST_SOURCE_BEARER;
-  t.after(() => {
-    if (oldSources === undefined) delete process.env.CONNECTOR_SOURCES;
-    else process.env.CONNECTOR_SOURCES = oldSources;
-    if (oldSecret === undefined) delete process.env.TEST_SOURCE_BEARER;
-    else process.env.TEST_SOURCE_BEARER = oldSecret;
-  });
+  const catalog = '/spaces/' + source.id + '/sources';
 
   let nextPage = [{ id: '2', name: '内部.md', content: '优惠底价', scope: 'local' }];
   let firstPage = [{ id: '1', name: '指南.md', content: '保修期两年' }];
@@ -62,20 +56,28 @@ test('同步受控来源和发布只读 MCP 服务', async t => {
   }).listen(0, '127.0.0.1');
   await once(upstream, 'listening');
   t.after(() => new Promise(resolve => { unblock?.(); upstream.close(resolve); }));
-  const url = 'http://127.0.0.1:' + upstream.address().port + '/products';
-  const config = { id: 'p', name: '产品数据源', ...local, kind: 'api', url, allow_share: true, token_env: 'TEST_SOURCE_BEARER' };
-  process.env.TEST_SOURCE_BEARER = 'test-source-key';
-  process.env.CONNECTOR_SOURCES = JSON.stringify([config, { ...config, id: 'forbidden', space_id: target.id }]);
-  const createBody = { ...local, source_key: 'p', version: 1, share: true };
+  mockSourceHosts(t, {
+    'docs.example.org': 'http://127.0.0.1:' + upstream.address().port,
+    'mcp.example.org': base,
+  });
+  const config = {
+    name: '产品数据源', kind: 'api', url: 'https://docs.example.org/products', allow_share: true, token: 'test-source-key',
+  };
+  const feed = await call(here, 'POST', catalog, config);
+  const other = await call(there, 'POST', '/spaces/' + target.id + '/sources', config);
+  const createBody = { ...local, source_key: feed.id, version: 1, share: true };
   let connect, doc, hidden, grant, endpoint;
-  await t.test('接入仅限来源所有者和当前空间预配源，隐藏地址和凭据', async () => {
+  await t.test('只允许管理者绑定本空间数据源，隐藏完整地址和凭据', async () => {
     const listing = await call(here, 'GET', path + query(local));
-    assert.deepEqual(listing.sources, [{ id: 'p', kind: 'api', name: '产品数据源', allow_share: true }]);
+    assert.deepEqual(listing.sources, [{
+      id: feed.id, kind: 'api', name: '产品数据源', allow_share: true, ttl_minutes: 1440,
+      origin: 'https://docs.example.org', has_token: true, needs_token: false, in_use: false, version: 1,
+    }]);
     assert.deepEqual(await call(there, 'GET', path + query(local)), { endpoints: [] });
     await call(outside.cookie, 'GET', path + query(local), null, 403);
     await call(there, 'POST', path, createBody, 403);
-    await call(here, 'POST', path, { ...createBody, source_key: 'forbidden' }, 403);
-    await call(here, 'POST', path, { ...createBody, source_key: url }, 403);
+    await call(here, 'POST', path, { ...createBody, source_key: other.id }, 403);
+    await call(here, 'POST', path, { ...createBody, source_key: config.url }, 403);
     connect = path + '/' + (await call(here, 'POST', path, createBody)).id;
     await call(here, 'POST', path, createBody, 409);
     await call(there, 'POST', connect + '/sync', createBody, 403);
@@ -148,16 +150,12 @@ test('同步受控来源和发布只读 MCP 服务', async t => {
 
   await t.test('使用真实 MCP 握手和资源接口同步另一个知识库，令牌撤销后同步失败并暂停访问', async () => {
     const copy = await create('导入验证');
-    const savedToken = process.env.TEST_MCP_BEARER;
-    process.env.TEST_MCP_BEARER = token;
-    t.after(() => {
-      if (savedToken === undefined) delete process.env.TEST_MCP_BEARER;
-      else process.env.TEST_MCP_BEARER = savedToken;
+    const mirror = await call(here, 'POST', catalog, {
+      name: '镜像', url: 'https://mcp.example.org/api/mcp/' + endpoint, kind: 'mcp', token,
     });
-    process.env.CONNECTOR_SOURCES = JSON.stringify([config, {
-      id: 'mirror', ...local, url: base + '/mcp/' + endpoint, kind: 'mcp', token_env: 'TEST_MCP_BEARER',
-    }]);
-    const body = { ...local, version: 1, source_key: 'mirror' };
+    assert.equal(JSON.stringify(await call(here, 'GET', catalog)).includes(token), false);
+    assert.equal(JSON.stringify(db.prepare('SELECT * FROM audit_events').all()).includes(token), false);
+    const body = { ...local, version: 1, source_key: mirror.id };
     await call(here, 'POST', copy + '/connectors', { ...body, share: true }, 403);
     const conn = await call(here, 'POST', copy + '/connectors', body);
     const run = copy + '/connectors/' + conn.id + '/sync';
@@ -171,7 +169,7 @@ test('同步受控来源和发布只读 MCP 服务', async t => {
     await rpc(token, 'tools/list', {}, 401);
   });
 
-  await t.test('接收空间的 Agent 能用已发布资料生成报告，上游过期和移除配置会阻断报告及原文', async () => {
+  await t.test('接收空间的 Agent 能用已发布资料生成报告，上游过期和轮换凭据会阻断报告及原文', async () => {
     const search = docs + '/search' + query({ ...local, q: '保修期' });
     const read = docs + '/' + doc.id + query({ ...shared, version: 2 });
     const own = { space_id: target.id };
@@ -193,12 +191,16 @@ test('同步受控来源和发布只读 MCP 服务', async t => {
     assert.equal((await call(there, 'POST', runs, request)).artifact, null);
     await call(here, 'POST', connect + '/sync', { ...local, version: 2 });
     await call(there, 'GET', read);
-    delete process.env.CONNECTOR_SOURCES;
     const { createApp } = await import('../server/app.js');
     createApp();
+    await call(there, 'GET', read);
+    await call(here, 'PUT', catalog + '/' + feed.id, { version: 1, token: 'rotated-key' });
     await call(there, 'GET', read, null, 404);
     await call(there, 'GET', download, null, 403);
-    process.env.CONNECTOR_SOURCES = JSON.stringify([config]);
+    await call(here, 'POST', connect + '/sync', { ...local, version: 2 });
+    assert.equal(hits.at(-1)[1], 'Bearer rotated-key');
+    await call(there, 'GET', read);
+    await call(there, 'GET', download);
   });
 
   await t.test('异常快照和重定向会暂停访问，恢复时仅索引变化项，删除与收紧影响旧发布', async () => {
@@ -209,6 +211,11 @@ test('同步受控来源和发布只读 MCP 服务', async t => {
     assert.equal(hits.some(([url]) => url === '/unexpected'), false);
     assert.deepEqual((await call(here, 'GET', docs + query(local))).documents, []);
     mode = 'ok';
+    const previous = firstPage;
+    firstPage = [{ ...firstPage[0], content: 'Authorization: Bearer rotated-key' }];
+    await call(here, 'POST', run, v2, 422);
+    assert.equal(db.prepare("SELECT 1 FROM document_versions WHERE content LIKE '%rotated-key%'").get(), undefined);
+    firstPage = previous;
     nextPage = [{ ...firstPage[0], id: '2' }];
     await call(here, 'POST', run, v2, 409);
     assert.equal(db.prepare('SELECT version FROM resources WHERE id = ?').get(kb.split('/').at(-1)).version, 2);
@@ -245,7 +252,9 @@ test('同步受控来源和发布只读 MCP 服务', async t => {
     const audit = db.prepare("SELECT * FROM audit_events WHERE action LIKE 'mcp.%' OR action LIKE 'source.%'").all();
     assert.ok(audit.some(a => a.action === 'mcp.call' && a.result === 'denied'));
     assert.equal(JSON.stringify(audit).includes(token), false);
-    assert.equal(JSON.stringify(audit).includes(process.env.TEST_SOURCE_BEARER), false);
+    assert.equal(JSON.stringify(audit).includes(config.token), false);
+    assert.equal(JSON.stringify(audit).includes('rotated-key'), false);
+    assert.equal(JSON.stringify(audit).includes(config.url), false);
   });
 
   await t.test('本地令牌与当前成员权限同时生效，账号禁用后旧令牌永久失效', async () => {

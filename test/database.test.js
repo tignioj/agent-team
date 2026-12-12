@@ -42,9 +42,11 @@ test('在线备份含 WAL，恢复到新库保留版本、有效权限、审计�
   db.prepare("INSERT INTO sandbox_settings VALUES(?,?,1,'docker',5)").run(...info);
   db.prepare("INSERT INTO sandbox_instances(id,tenant_id,space_id,provider,handle,expires_at) VALUES('old',?,?,'docker','legacy',1)").run(...info);
   db.prepare("INSERT INTO agent_tools VALUES(?,?,'notify','abc',1,1)").run(...info);
-  db.prepare(`INSERT INTO data_connections(id,tenant_id,resource_id,source_key,source_ref,share,expires_at)
-    VALUES('conn',?,?,'source','ref',0,?)`).run(tenant.id, kb.id, Date.now()+600000);
-  db.prepare("INSERT INTO source_schedules VALUES('plan',?,?,'conn',?,60,?,0)").run(tenant.id, kb.id, owner.data.id, Date.now()+500000);
+  const feed = await post(root + '/sources', { name: '手册', kind: 'api', url: 'https://docs.example.org/feed', token: 'backup-credential' });
+  const connection = await post(path + '/connectors', { ...scope, version: 2, source_key: feed.id });
+  const binding = path + '/connectors/' + connection.id;
+  db.prepare('UPDATE data_connections SET expires_at=? WHERE id=?').run(Date.now()+600000, connection.id);
+  await call(owner.cookie, 'PUT', binding + '/schedule', { ...scope, version: 2, minutes: 60 });
   const run = await post('/resources/' + agent.id + '/runs', { ...scope, version: 1, q: '保修' });
   const spaceVersion = db.prepare('SELECT version FROM spaces WHERE id=?').get(space_id).version;
   await post(root + '/transfer', { version: spaceVersion, to_user_id: editor.id });
@@ -62,6 +64,7 @@ test('在线备份含 WAL，恢复到新库保留版本、有效权限、审计�
     await cli(original, 'backup', file);
     assert.equal((await stat(file)).mode & 0o777, 0o600);
     const bytes = await readFile(file);
+    assert.equal(bytes.includes('backup-credential'), false);
     await cli(original, 'verify', file);
     await cli(original, 'restore', file, start.path);
     assert.equal((await stat(start.path)).mode & 0o777, 0o600);
@@ -80,6 +83,7 @@ test('在线备份含 WAL，恢复到新库保留版本、有效权限、审计�
     assert.equal(fresh.prepare("SELECT count(*) AS n FROM audit_events WHERE action IN ('test.wal','database.restore','agent.interrupted')").get().n, 3);
     assert.equal(fresh.prepare('SELECT provider FROM sandbox_settings').get().provider, null);
     assert.equal(fresh.prepare('SELECT expires_at FROM data_connections').get().expires_at, null);
+    assert.equal(fresh.prepare('SELECT length(token) AS n FROM space_sources WHERE id=?').get(feed.id).n, 0);
     assert.equal(fresh.prepare('SELECT enabled FROM agent_tools').get().enabled, 0);
     assert.equal(fresh.prepare('SELECT allow_model FROM agent_policies').get().allow_model, 0);
     const restored = fresh.prepare('SELECT * FROM spaces WHERE id=?').get(space_id);
@@ -101,6 +105,13 @@ test('在线备份含 WAL，恢复到新库保留版本、有效权限、审计�
   const get = (cookie, url) => fetch(base + path + url, { headers: { Cookie: cookie } });
   assert.equal((await get(owner.cookie, query)).status, 401);
   const cookie = await signin(login);
+  const catalog = await (await fetch(base + root + '/sources', { headers: { Cookie: cookie } })).json();
+  assert.equal(catalog.sources[0].needs_token, true);
+  assert.equal(catalog.connections[0].available, false);
+  assert.equal((await fetch(base + binding + '/sync', {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...scope, version: 2 }),
+  })).status, 403);
   assert.equal((await (await get(cookie, query)).json()).version, 2);
   const result = await (await get(cookie, '/documents/search' + query + '&q=保修两年')).json();
   assert.equal(result.results[0].name, '保修.md');

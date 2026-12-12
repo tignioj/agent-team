@@ -218,7 +218,7 @@ function ownership(req) {
     (SELECT count(*) FROM grants g JOIN resources r ON r.id=g.resource_id
       WHERE r.space_id=s.id AND g.active=1) AS grants,
     (SELECT count(*) FROM source_schedules p JOIN resources r ON r.id=p.resource_id
-      WHERE r.space_id=s.id AND p.owner_id=s.owner_id) AS schedules
+      WHERE r.space_id=s.id) AS schedules
     FROM spaces s WHERE s.tenant_id=? AND s.owner_id=? ORDER BY s.name`).all(req.user.tenant_id, owner.id);
   if (!owner.active) for (const space of spaces) space.candidates = eligibleMembers(space.id);
   return { owner, spaces };

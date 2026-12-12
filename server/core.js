@@ -2,8 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { upgradeSources } from './source-upgrade.js';
 
 const path = process.env.DB_PATH || 'data/team.sqlite';
+export { path as databasePath };
 if (path !== ':memory:') {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   try { closeSync(openSync(path, 'wx', 0o600)); }
@@ -15,6 +17,8 @@ db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mo
 export function initialize() {
   db.exec('BEGIN IMMEDIATE');
   try {
+    const legacyConnections = db.prepare(`SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'data_connections'
+      AND NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'space_sources')`).get();
     for (const schema of ['core', 'spaces', 'resources', 'knowledge', 'agents', 'apps', 'connectors', 'oidc', 'sandbox', 'chats', 'conversations', 'tools']) {
       db.exec(readFileSync(new URL('./' + schema + '.sql', import.meta.url), 'utf8'));
     }
@@ -25,6 +29,7 @@ export function initialize() {
       return true;
     }
     addColumn('resources', 'deleted_at', 'TEXT');
+    if (legacyConnections) upgradeSources();
     db.exec('CREATE INDEX IF NOT EXISTS local_resource_order ON resources(tenant_id,space_id,updated_at) WHERE deleted_at IS NULL');
     addColumn('spaces', 'recovery_by', 'TEXT REFERENCES users(id)');
     addColumn('drafts', 'resolution_note', 'TEXT');

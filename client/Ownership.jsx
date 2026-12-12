@@ -51,9 +51,9 @@ export default function Ownership({ member, data, onClose, refresh, notify }) {
     <p className="error">账号状态已变更，请刷新后重试。</p>
   </Modal>;
   if (owner.active) return <Confirm title={title} confirmLabel="停用" onClose={onClose} message={<div className="stack">
-    <p>停用「{member.name}」后，登录会话和个人令牌立即失效，待处理的导出、修订和定时同步计划将取消。</p>
+    <p>停用「{member.name}」后，登录会话和个人令牌立即失效，该成员待处理的导出、修订和定时同步计划将取消。</p>
     {spaces.length > 0 && <>
-      <p>这位成员拥有 {spaces.length} 个空间。现有共享授权将保留，停用后可在「企业成员」发起应急交接。</p>
+      <p>这位成员拥有 {spaces.length} 个空间。现有共享授权将保留，停用后可在「企业成员」发起应急交接。交接完成时，空间内其余同步计划也会取消。</p>
       <div className="panel">{spaces.map(s => <div className="list-item gov-participant" key={s.id}>
         <strong className="gov-name">{s.name}</strong><small>{s.grants} 条共享授权 · {s.schedules} 个同步计划</small>
       </div>)}</div>

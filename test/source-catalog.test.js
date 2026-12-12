@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setup } from './helpers.js';
+
+test('空间目录独立于知识库和部署，隔离企业、空间、来源地址与管理权限', async t => {
+  const { account, call, db } = await setup(t);
+  const enterprise = account('tenant@catalog.test', '企业管理员');
+  const member = name => account(name + '@catalog.test', name, enterprise.tenant_id);
+  const owner = member('owner');
+  const admin = member('admin');
+  const editor = member('editor');
+  const other = account('other@catalog.test', '不同企业');
+  const { id: space_id } = await call(owner.cookie, 'POST', '/spaces', { name: '资料' });
+  const root = '/spaces/' + space_id;
+  const sources = root + '/sources';
+  const local = { space_id, version: 1 };
+  await call(owner.cookie, 'POST', root + '/members', { user_id: admin.id, role: 'admin' });
+  await call(owner.cookie, 'POST', root + '/members', { user_id: editor.id, role: 'editor' });
+  const config = { name: '远程资料', kind: 'mcp', url: 'https://mcp.example.org/private/path?lang=zh', token: 'secret-demo' };
+  const manage = (...args) => call(admin.cookie, ...args);
+  const catalog = () => manage('GET', sources);
+  const remote = await manage('POST', sources, config);
+  const path = sources + '/' + remote.id;
+  assert.deepEqual((await catalog()).libraries, []);
+  assert.equal((await catalog()).sources[0].origin, 'https://mcp.example.org');
+  const stored = db.prepare('SELECT token FROM space_sources WHERE id=?').get(remote.id);
+  assert.ok(stored.token.length > 0 && !Buffer.from(stored.token).includes(config.token));
+  await manage('POST', sources, config, 409);
+  for (const user of [enterprise, editor, other]) {
+    await call(user.cookie, 'GET', sources, null, 403);
+    await call(user.cookie, 'POST', sources, config, 403);
+    await call(user.cookie, 'PUT', path, { version: 1, token: '' }, 403);
+    await call(user.cookie, 'DELETE', path, { version: 1 }, 403);
+  }
+  for (const invalid of [
+    { name: ' ' }, { kind: 'tool' }, { url: 'http://localhost:9000' }, { token_env: 'PATH' }, { token: 'a\rb' },
+    { token: 42 }, { token: 'x'.repeat(4097) }, { ttl_minutes: 0 }, { ttl_minutes: 10081 }, { ttl_minutes: 2.5 },
+    { allow_share: 'false' }, { space_id }, { tenant_id: other.tenant_id },
+  ]) await manage('POST', sources, { ...config, ...invalid }, 400);
+  const second = await manage('POST', '/spaces', { name: '另一个空间' });
+  const otherSources = '/spaces/' + second.id + '/sources';
+  assert.deepEqual((await manage('GET', otherSources)).sources, []);
+  await manage('POST', otherSources, config);
+  await manage('PUT', otherSources + '/' + remote.id, { version: 1, token: '' }, 404);
+  await manage('DELETE', otherSources + '/' + remote.id, { version: 1 }, 404);
+  await manage('PUT', path, { version: 1, token: '', url: 'https://another.example.org' }, 400);
+  await manage('PUT', path, { version: 1 }, 400);
+  await manage('PUT', path, { version: 1, token: '' });
+  assert.equal((await catalog()).sources[0].has_token, false);
+  await manage('PUT', path, { version: 1, token: 'stale' }, 409);
+  await manage('DELETE', path, { version: 1 }, 409);
+
+  const { id } = await manage('POST', '/resources', { space_id, name: '本地资料', kind: 'kb', content: '' });
+  const kb = '/resources/' + id;
+  const binding = await manage('POST', kb + '/connectors', { ...local, source_key: remote.id });
+  await manage('DELETE', path, { version: 2 }, 409);
+  const hub = await call(owner.cookie, 'POST', '/hubs', { space_id, name: '客户共享' });
+  const endpoint = { ...local, name: '客户服务', hub_id: hub.id };
+  await manage('POST', kb + '/mcp', endpoint, 403);
+  const grant = { shared_id: hub.id, access: 'read', resource_version: 1 };
+  await manage('POST', kb + '/grants', grant, 403);
+  await call(owner.cookie, 'POST', kb + '/grants', grant);
+  assert.equal((await catalog()).libraries[0].grants[0].shared_id, hub.id);
+  const published = await manage('POST', kb + '/mcp', endpoint);
+  await manage('POST', kb + '/mcp', endpoint, 409);
+  await manage('DELETE', kb, local, 403);
+  const shared = { ...local, shared_id: hub.id };
+  const visible = await manage('GET', kb + '/connectors?' + new URLSearchParams(shared));
+  assert.deepEqual(Object.keys(visible), ['endpoints']);
+  assert.equal(visible.endpoints[0].id, published.id);
+  await manage('DELETE', kb + '/mcp/' + published.id, shared, 403);
+  await manage('DELETE', kb + '/connectors/' + binding.id, shared, 403);
+
+  await call(owner.cookie, 'PUT', kb + '/members/' + admin.id, { access: 'read', version: 0 });
+  const restricted = await catalog();
+  assert.deepEqual(restricted.libraries, []);
+  assert.deepEqual(restricted.endpoints, []);
+  assert.deepEqual(restricted.connections, []);
+  await manage('DELETE', kb + '/mcp/' + published.id, local, 403);
+  await manage('PUT', path, { version: 2, token: 'denied' }, 403);
+  await manage('POST', kb + '/mcp', { ...local, name: '本地服务' }, 403);
+  await call(owner.cookie, 'DELETE', kb, local);
+  assert.equal((await catalog()).sources[0].in_use, false);
+  assert.equal(db.prepare('SELECT 1 FROM mcp_endpoints WHERE id=?').get(published.id), undefined);
+  await manage('DELETE', path, { version: 2 });
+  assert.deepEqual((await catalog()).sources, []);
+  assert.equal((await manage('GET', otherSources)).sources.length, 1);
+
+  const events = db.prepare('SELECT * FROM audit_events WHERE space_id=?').all(space_id);
+  for (const name of ['source.register', 'source.credential', 'source.remove', 'mcp.create']) {
+    assert.ok(events.some(e => e.action === name && e.user_id === admin.id));
+  }
+  const serialized = JSON.stringify([restricted, visible, events]);
+  assert.ok(!serialized.includes(config.token) && !serialized.includes('/private/path'));
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});

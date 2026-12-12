@@ -1,33 +1,8 @@
-import { digest, fail } from './core.js';
+import { fail } from './core.js';
+import { fetchSource } from './source-transport.js';
 
 const protocols = ['2025-11-25', '2025-06-18', '2025-03-26'];
 export { protocols };
-
-// URLs, credential references and the allowed destination space are configured
-// by the operator. Never accept a URL or redirect from a user or a source page.
-export function catalog(spaceId) {
-  let sources;
-  try { sources = JSON.parse(process.env.CONNECTOR_SOURCES || '[]'); } catch {}
-  if (!Array.isArray(sources)) return [];
-  const entries = [];
-  for (const entry of sources) {
-    if (entry?.space_id !== spaceId || typeof entry.id !== 'string' || !/^[\w.-]{1,64}$/.test(entry.id)
-      || !['api', 'mcp'].includes(entry.kind) || typeof entry.url !== 'string') continue;
-    const url = URL.parse(entry.url);
-    const ttl = entry.ttl_minutes ?? 1440;
-    const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url?.hostname);
-    if (!url || (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:'))
-      || url.username || url.password || url.hash || url.searchParams.has('cursor')
-      || !Number.isSafeInteger(ttl) || ttl < 1 || ttl > 10080) continue;
-    if (entry.token_env !== undefined && (typeof entry.token_env !== 'string' || !/^[A-Z_][A-Z0-9_]*$/.test(entry.token_env))) continue;
-    const ref = digest(JSON.stringify([entry.kind, url.href, entry.token_env, entry.allow_share === true, ttl]));
-    entries.push({
-      id: entry.id, name: typeof entry.name === 'string' ? entry.name.slice(0, 80) : entry.id,
-      kind: entry.kind, url, ref, ttl, tokenEnv: entry.token_env, allow_share: entry.allow_share === true,
-    });
-  }
-  return entries.filter(item => entries.filter(s => s.id === item.id).length === 1);
-}
 
 const invalid = () => fail(422, '数据源响应不符合约定，请检查文档格式、分页或 MCP 协议');
 const tooLarge = () => fail(422, '单次同步最多 32 份文档、8 页、4 MiB 响应');
@@ -66,18 +41,14 @@ export async function fetchSnapshot(source, authorize) {
   const budget = { left: 4 * 1024 * 1024 };
   const signal = AbortSignal.timeout(15_000);
   const headers = { Accept: 'application/json' };
-  if (source.tokenEnv) {
-    const secret = process.env[source.tokenEnv];
-    if (!secret) fail(422, '数据源凭据未配置');
-    headers.Authorization = 'Bearer ' + secret;
-  }
+  if (source.token) headers.Authorization = 'Bearer ' + source.token;
 
   let session;
   async function send(url, message) {
     authorize();
     try {
-      const response = await fetch(url, {
-        headers, signal, redirect: 'error', method: message ? 'POST' : 'GET',
+      const response = await fetchSource(url, {
+        headers, signal, method: message ? 'POST' : 'GET',
         body: message ? JSON.stringify(message) : undefined,
       });
       if (!response.ok) {
@@ -113,6 +84,7 @@ export async function fetchSnapshot(source, authorize) {
     });
     if (!protocols.includes(init.protocolVersion) || !init.capabilities?.resources) invalid();
     headers['MCP-Protocol-Version'] = init.protocolVersion;
+    if (session && !/^[!-~]{1,256}$/.test(session)) invalid();
     if (session) headers['Mcp-Session-Id'] = session;
     await send(source.url, { jsonrpc: '2.0', method: 'notifications/initialized' });
   }
@@ -142,7 +114,12 @@ export async function fetchSnapshot(source, authorize) {
       docs.push({ id: item.uri, name, content: contents[0].text });
     }
     cursor = result.nextCursor;
-    if (cursor == null) return docs;
+    if (cursor == null) {
+      // Never index an upstream response that echoed the credential.
+      if (source.token && docs.some(doc => doc.name.includes(source.token) ||
+        (typeof doc.content === 'string' && doc.content.includes(source.token)))) invalid();
+      return docs;
+    }
     if (typeof cursor !== 'string' || !cursor || cursor.length > 2048) invalid();
   }
   tooLarge();

@@ -1,18 +1,15 @@
 import { audit, checkVersion, db, fail, id, withSession } from './core.js';
 import { requireResource } from './resource-access.js';
 import { syncDocuments } from './knowledge.js';
-import { catalog, fetchSnapshot } from './source-client.js';
+import { fetchSnapshot } from './source-client.js';
+import { resolveSource } from './source-catalog.js';
 
 const minute = 60_000;
 const capacity = 4;
 const transaction = fn => withSession({}, fn, { publicAccess: true });
 
 function configuredSource({ connection, resource }) {
-  const source = catalog(resource.space_id).find(s => s.id === connection.source_key && s.ref === connection.source_ref);
-  if (!source || (source.tokenEnv && !process.env[source.tokenEnv])) {
-    fail(403, '数据源配置已变更或凭据不可用，请检查配置');
-  }
-  return source;
+  return resolveSource(connection.tenant_id, resource.space_id, connection.source_key, connection.source_ref);
 }
 
 export function schedule(req, state) {
@@ -63,12 +60,12 @@ export function claimSource(actor, state) {
 function cancelPlan(actor, event, scheduleId) {
   if (db.prepare('DELETE FROM source_schedules WHERE id = ?').run(scheduleId).changes) {
     db.prepare('UPDATE data_connections SET expires_at = 0 WHERE id = ?').run(event.target_id);
-    audit(actor, 'source.unschedule', { ...event, detail: '所有权或来源配置已失效' });
+    audit(actor, 'source.unschedule', { ...event, detail: '管理权限或数据源配置已失效' });
   }
 }
 
 // The caller supplies a synchronous authorization transaction. Manual jobs
-// recheck the session, scheduled jobs recheck the durable owner mandate.
+// recheck the session, scheduled jobs recheck the current permissions of the member who saved the plan.
 export async function runSource(job, authorize) {
   const { actor, event, source, syncId, plan } = job;
   function guarded(operation) {
@@ -112,12 +109,11 @@ export async function runSource(job, authorize) {
 
 function scheduledState(actor, event, plan) {
   const connection = db.prepare(`SELECT c.* FROM data_connections c JOIN source_schedules s ON s.connection_id = c.id
-    JOIN resources r ON r.id = c.resource_id JOIN spaces p ON p.id = r.space_id
-    WHERE s.id = ? AND s.owner_id = ? AND p.owner_id = s.owner_id AND c.disconnected = 0`)
+    WHERE s.id = ? AND s.owner_id = ? AND c.disconnected = 0`)
     .get(plan.id, actor.user.id);
   if (!connection) fail(409, '原同步计划已停止或变更');
   const resource = requireResource(actor.user, { space_id: event.space_id, shared_id: null }, connection.resource_id);
-  if (!resource.can_manage || resource.kind !== 'kb') fail(403, '同步授权已失效');
+  if (!resource.can_manage_connectors) fail(403, '同步授权已失效');
   checkVersion(resource, event.version);
   return { resource, connection, event };
 }

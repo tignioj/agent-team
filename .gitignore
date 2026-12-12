@@ -8,6 +8,7 @@ backups/
 *.db
 *.db-wal
 *.db-shm
+*.sources.key
 .playwright-cli/
 output/playwright/
 .DS_Store

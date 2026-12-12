@@ -1,3 +1,20 @@
+-- The source belongs to a space and may be bound to several knowledge bases.
+-- NULL means no authentication. An empty blob requires a new credential.
+CREATE TABLE IF NOT EXISTS space_sources (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  space_id TEXT NOT NULL,
+  name TEXT NOT NULL COLLATE NOCASE,
+  kind TEXT NOT NULL CHECK (kind IN ('api','mcp')),
+  url TEXT NOT NULL,
+  token BLOB,
+  allow_share INTEGER NOT NULL CHECK (allow_share IN (0,1)),
+  ttl_minutes INTEGER NOT NULL CHECK (ttl_minutes BETWEEN 1 AND 10080),
+  version INTEGER NOT NULL DEFAULT 1,
+  UNIQUE (tenant_id, space_id, name),
+  FOREIGN KEY (tenant_id, space_id) REFERENCES spaces(tenant_id, id)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS data_connections (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -14,6 +31,8 @@ CREATE TABLE IF NOT EXISTS data_connections (
   FOREIGN KEY (tenant_id, resource_id) REFERENCES resources(tenant_id, id)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS active_source ON data_connections(resource_id, source_key)
+  WHERE disconnected = 0;
+CREATE INDEX IF NOT EXISTS source_bindings ON data_connections(tenant_id, source_key)
   WHERE disconnected = 0;
 
 -- Retain tombstones so an upstream removal closes historical snapshots too.
@@ -91,3 +110,8 @@ CREATE TRIGGER IF NOT EXISTS source_disconnected AFTER UPDATE OF disconnected ON
 BEGIN DELETE FROM source_schedules WHERE connection_id = new.id; END;
 CREATE TRIGGER IF NOT EXISTS source_deleted AFTER UPDATE OF deleted_at ON resources WHEN new.deleted_at IS NOT NULL
 BEGIN DELETE FROM source_schedules WHERE resource_id = new.id; END;
+CREATE TRIGGER IF NOT EXISTS remove_kb_services AFTER UPDATE OF deleted_at ON resources WHEN new.deleted_at IS NOT NULL
+BEGIN
+  DELETE FROM mcp_endpoints WHERE resource_id = new.id;
+  UPDATE data_connections SET disconnected = 1, expires_at = 0 WHERE resource_id = new.id;
+END;
