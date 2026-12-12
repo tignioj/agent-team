@@ -46,5 +46,5 @@ export async function fixture(t) {
   }
   assert.equal(status, 'ready');
   const restart = async env => { base = await start(env); return base; };
-  return { base, restart, admin, owner, a, b, api, post, root, local, kb, docs, doc, path };
+  return { base, restart, newPage: page, admin, owner, a, b, api, post, root, local, kb, docs, doc, path };
 }

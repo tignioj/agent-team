@@ -119,3 +119,66 @@ test('企业角色交接由对方独立确认，原管理人刷新后不能继�
   await focus(admin);
   await button(admin, '邀请成员').waitFor({ state: 'detached' });
 });
+
+test('临时断网保留本地编辑，前台轮询确认撤权后清除草稿，历史恢复不会带回无权查看的资源', { timeout: 30000 }, async t => {
+  const { owner, admin, api, a, kb } = await fixture(t);
+  const acl = '/resources/' + kb.id + '/members/' + a.id;
+  const detail = '**/api/resources/' + kb.id + '?*';
+  await admin.clock.install();
+  await admin.goto('/');
+  await button(admin, '查看 产品手册').click();
+  await button(admin, '编辑 售后.md').click();
+  const text = admin.getByRole('textbox', { name: '文档正文' });
+  await text.fill('未保存的调整');
+  await admin.route(detail, route => route.abort(), { times: 1 });
+  await admin.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await admin.getByText(/暂时无法更新，已保留/).waitFor();
+  assert.equal(await text.inputValue(), '未保存的调整');
+  await admin.clock.fastForward(31000);
+  await admin.getByText(/暂时无法更新，已保留/).waitFor({ state: 'detached' });
+  assert.equal(await text.inputValue(), '未保存的调整');
+  await api(owner, 'PUT', acl, { access: 'none', version: 0 });
+  await admin.clock.fastForward(31000);
+  await text.waitFor({ state: 'detached' });
+  await admin.getByText(/资源不可用或没有访问权限/).waitFor();
+  await api(owner, 'PUT', acl, { access: 'inherit', version: 1 });
+  await button(admin, '重新检查').click();
+  await button(admin, '编辑 售后.md').waitFor();
+  assert.equal(await text.count(), 0);
+  await button(admin, '返回资源库').click();
+  await button(admin, '查看 产品手册').waitFor();
+  await api(owner, 'PUT', acl, { access: 'none', version: 2 });
+  await admin.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await button(admin, '查看 产品手册').waitFor({ state: 'detached' });
+  await admin.getByText('从第一份资料开始').waitFor();
+});
+
+test('锁定能力配置后关闭旧 Agent 编辑器，撤回上游时关闭报告编辑器', { timeout: 30000 }, async t => {
+  const { owner, admin, api, post, a, local, kb } = await fixture(t);
+  const agent = await post(owner, '/resources', { ...local, kind: 'agent', name: '条款整理', content: '',
+    agent: { sources: [{ id: kb.id, version: 2 }], outputs: ['file'] } });
+  const path = '/resources/' + agent.id;
+  await post(owner, path + '/runs', { ...local, version: 1, q: '保修', output: 'file', name: '产品条款' });
+  const visible = () => admin.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await admin.goto('/');
+  await button(admin, '查看 条款整理').click();
+  await button(admin, '编辑 Agent').click();
+  const modal = admin.getByRole('dialog');
+  await modal.getByText('知识库与操作').waitFor();
+  await api(owner, 'PUT', path + '/agent-limits', { version: 0, lock_config: true });
+  await visible();
+  await modal.waitFor({ state: 'detached' });
+  await button(admin, '编辑 Agent').click();
+  await modal.getByText(/只能更改简介/).waitFor();
+  assert.equal(await modal.getByText('知识库与操作').count(), 0);
+  await button(modal, '取消').click();
+  await button(admin, '返回资源库').click();
+  await button(admin, '查看 产品条款').click();
+  await button(admin, '编辑资源').click();
+  assert.match(await modal.getByLabel('资源内容').inputValue(), /保修期两年/);
+  await api(owner, 'PUT', '/resources/' + kb.id + '/members/' + a.id, { version: 0, access: 'none' });
+  await visible();
+  await modal.waitFor({ state: 'detached' });
+  await admin.getByText(/资源不可用或没有访问权限/).waitFor();
+  assert.equal(await admin.getByText(/保修期两年/).count(), 0);
+});

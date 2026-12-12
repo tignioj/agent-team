@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft, BookOpen, Bot, ChevronDown, ChevronRight, Download, FileDown, FileText, FolderOpen,
   History, LayoutDashboard, Pencil, Plus, Search, Share2, Trash2,
@@ -12,6 +12,7 @@ import TableInsight from './TableInsight.jsx';
 import AgentConsole, { AgentFields } from './Agents.jsx';
 import { Citations, CitedReport } from './Citations.jsx';
 import Apps, { Deployments } from './Apps.jsx';
+import { useWorkspaceData } from './workspace-data.js';
 
 const kinds = {
   kb: ['知识库', BookOpen], agent: ['Agent', Bot],
@@ -108,41 +109,35 @@ function Exports({ resource, context, notify }) {
   </div>;
 }
 
+const localDraft = row => row.kind === 'kb' || row.kind === 'agent';
+const editingDraft = () => true;
+
 function Detail({ selection, context, data, hubs, notify, back, openHubs, space, openArtifact }) {
   const [seed, setSeed] = useState(null);
   const [tab, setTab] = useState(selection.tab);
-  const [revision, setRevision] = useState(0);
   const [version, setVersion] = useState('');
-  const [resource, setResource] = useState(null);
   const [edit, setEdit] = useState(null);
   const [deleting, setDeleting] = useState(null);
   const [expanded, setExpanded] = useState(false);
-  const [error, setError] = useState('');
   const query = new URLSearchParams(context);
   if (version) query.set('version', version);
   const path = '/resources/' + selection.id + '?' + query;
-  const reload = useCallback(() => setRevision(value => value + 1), []);
+  const { data: resource, error, reload } = useWorkspaceData(path, 30000, data, {
+    retainOnOutage: context.shared_id ? undefined : edit ? editingDraft : localDraft,
+  });
   const kb = resource?.kind === 'kb';
 
   useEffect(() => {
-    let active = true;
-    api(path).then(result => {
-      if (!active) return;
-      setResource(result);
-      setError('');
-      if (!result.can_write) setEdit(null);
-      if (!result.can_manage) setDeleting(null);
-    }).catch(err => {
-      if (!active) return;
-      if ([401, 403, 404].includes(err.status)) {
-        setResource(null);
-        setEdit(null);
-        setDeleting(null);
-      }
-      setError(err.message);
+    // An open form contains a copy of the original data. Keep the base
+    // version for local conflict detection, never an obsolete publication.
+    setEdit(previous => {
+      if (!previous || !resource?.can_write || (previous.can_configure && !resource.can_configure)) return null;
+      if (context.shared_id && (resource.grant_id !== previous.grant_id || resource.version !== previous.version)) return null;
+      return previous;
     });
-    return () => { active = false; };
-  }, [data, path, revision]);
+    if (!resource?.can_manage) setDeleting(null);
+    if (!resource?.can_search || (context.shared_id && seed?.source.version !== resource.version)) setSeed(null);
+  }, [resource, context.shared_id, seed]);
 
   useEffect(() => {
     const index = resource?.agent?.index;
@@ -154,7 +149,6 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
   function changeVersion(next) {
     if (next === version) return;
     setExpanded(false);
-    setResource(null);
     setVersion(next);
   }
 
@@ -165,7 +159,10 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
   const current = Object.hasOwn(tabs, tab) ? tab : 'content';
   return <>
     <button className="text-btn back" onClick={back}><ArrowLeft size={16} />返回资源库</button>
-    {error && <p className="error">{error}</p>}
+    {error && <div className="error" role="alert">{error}
+      {resource && ' · 暂时无法更新，已保留当前编辑内容。'}
+      <button className="text-btn" onClick={reload}>重新检查</button>
+    </div>}
     {!resource && !error && <p className="muted" role="status">正在加载资源…</p>}
     {resource && <>
       <PageHeader title={<span className="row"><ResourceIcon kind={resource.kind} />{resource.name}</span>}
@@ -245,11 +242,9 @@ function Detail({ selection, context, data, hubs, notify, back, openHubs, space,
 export default function Resources({ data, space, sharedId, setSharedId, openHubs, notify, initial }) {
   const [selection, setSelection] = useState(initial?.id ? { tab: 'content', ...initial } : null);
   const [creating, setCreating] = useState(initial?.create ?? false);
-  const [rows, setRows] = useState(null);
   const [pages, setPages] = useState([]);
   const [search, setSearch] = useState('');
   const [kind, setKind] = useState('');
-  const [error, setError] = useState('');
   const hubs = data.hubs.filter(h => data.participation.some(p =>
     p.space_id === space.id && p.hub_id === h.id && p.status === 'active'));
   const context = { space_id: space.id };
@@ -261,31 +256,18 @@ export default function Resources({ data, space, sharedId, setSharedId, openHubs
   if (search.trim()) query.set('q', search.trim());
   const path = '/resources?' + query;
   const canCreate = !sharedId && space.role !== 'viewer';
+  const { data: rows, error, status } = useWorkspaceData(!selection && path, 30000, data, { delay: search ? 200 : 0 });
 
   useEffect(() => {
-    if (selection) return;
-    let active = true;
-    const controller = new AbortController();
-    setRows(null);
-    setError('');
-    const timer = setTimeout(() => {
-      api(path, { signal: controller.signal }).then(items => {
-        if (active) { setRows(items); setError(''); }
-      }).catch(err => {
-        if (!active) return;
-        if (err.status === 409) {
-          setPages([]);
-          notify('资源或权限已变化，已返回第一页');
-        } else setError(err.message);
-      });
-    }, search ? 200 : 0);
-    return () => { active = false; controller.abort(); clearTimeout(timer); };
-  }, [path, data, selection, search, notify]);
+    if (status !== 409 || !pages.length) return;
+    setPages([]);
+    notify('资源或权限已变化，已返回第一页');
+  }, [status, pages.length, notify]);
 
   if (selection) return <Detail key={selection.id} {...{ selection, data, hubs, notify, openHubs, space }}
     context={selection.local ? { space_id: space.id } : context}
     openArtifact={(id, guided = false) => setSelection({ id, tab: 'content', local: true, guided })}
-    back={() => { setRows(null); setSelection(null); }} />;
+    back={() => setSelection(null)} />;
   const filtered = rows?.items;
   const empty = canCreate && !kind && !search.trim() && !pages.length && !error && filtered?.length === 0;
   return <>

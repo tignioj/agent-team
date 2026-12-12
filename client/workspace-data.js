@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './ui.jsx';
 
-// Only retain results for the current actor's space and path. Discard the
-// previous snapshot if a refresh cannot confirm access.
-export function useWorkspaceData(path, interval = 30000, revision) {
+// Only retain results for the current actor's space and path. A local editor
+// may keep a draft through a temporary outage, never after an access denial.
+export function useWorkspaceData(path, interval = 30000, revision, { delay = 0, retainOnOutage } = {}) {
   const [snapshot, setSnapshot] = useState({});
   const [refresh, request] = useState(0);
   const reload = useCallback(() => request(n => n + 1), []);
@@ -22,24 +22,40 @@ export function useWorkspaceData(path, interval = 30000, revision) {
       if (document.hidden) return;
       controller = new AbortController();
       const { signal } = controller;
+      let poll = true;
       try {
         const data = await api(path, { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) });
         if (!signal.aborted) setSnapshot({ path, data });
       } catch (error) {
-        if (!signal.aborted) setSnapshot({ path, error: error.name === 'TimeoutError' ? '加载超时，请重试' : error.message });
+        if (signal.aborted) return;
+        // Retry a revoked path on an explicit refresh or a foreground event,
+        // without repeatedly logging the same refusal on an idle page.
+        poll = ![401, 403, 404].includes(error.status);
+        const message = error.name === 'TimeoutError' ? '加载超时，请重试' : error.message;
+        const outage = !error.status || error.status >= 500;
+        setSnapshot(previous => {
+          const keep = outage && previous.path === path && previous.data && retainOnOutage?.(previous.data);
+          return { path, status: error.status, error: message, data: keep ? previous.data : undefined };
+        });
       } finally {
-        if (!signal.aborted && interval) timer = setTimeout(load, interval);
+        if (poll && !signal.aborted && interval) timer = setTimeout(load, interval);
       }
     }
-    load();
+    function restore(event) {
+      if (event.persisted) load();
+    }
+    if (delay) timer = setTimeout(load, delay);
+    else load();
     document.addEventListener('visibilitychange', load);
     window.addEventListener('focus', load);
+    window.addEventListener('pageshow', restore);
     return () => {
       stop();
       document.removeEventListener('visibilitychange', load);
       window.removeEventListener('focus', load);
+      window.removeEventListener('pageshow', restore);
     };
-  }, [path, interval, refresh, revision]);
+  }, [path, interval, refresh, revision, delay, retainOnOutage]);
   return snapshot.path === path ? { ...snapshot, reload } : { reload };
 }
 
