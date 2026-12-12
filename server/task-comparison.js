@@ -1,4 +1,4 @@
-import { db, fail } from './core.js';
+import { db, fail, requiredText } from './core.js';
 import { chatFor, space } from './chat-access.js';
 import { messagesFor } from './chat-messages.js';
 import { resourceLookup } from './resource-access.js';
@@ -7,19 +7,27 @@ import { consistentHistory, storedPlan } from './task-integrity.ts';
 
 const limit = 200;
 
+export function pilotLabel(value) {
+  const label = requiredText(value, '试点标签', 32).normalize('NFC');
+  if (!label.isWellFormed() || label.length > 32 || /[\r\n\t]/.test(label)) fail(400, '试点标签请使用 32 字以内的单行文字');
+  return label;
+}
+
 export function taskComparison(req) {
   const chat = chatFor(req);
   if (!chat.can_manage) fail(403, '仅群管理者可查看试点对比');
   const { days = '30' } = req.query;
   if (!['7','30','90'].includes(days)) fail(400, '试点周期须为 7、30 或 90 天');
   const since = Date.now() - Number(days) * 86400000;
+  const pilot = req.query.pilot === undefined ? null : pilotLabel(req.query.pilot);
   const agents = resourceLookup(req.user, space(req), 'agent');
   const reader = messagesFor(req, agents);
   const tasks = db.prepare(`SELECT t.id,t.version,t.source_id,t.latest_id,t.pilot,t.status,t.step,t.running_id,
       t.steps
     FROM chat_tasks t JOIN chat_task_events e ON e.task_id=t.id AND e.version=1 AND e.kind='create'
     WHERE t.chat_id=? AND t.tenant_id=? AND t.space_id=? AND e.at_ms>=?
-    ORDER BY e.at_ms DESC,t.rowid DESC`).iterate(chat.id, req.user.tenant_id, req.params.spaceId, since);
+      ${pilot ? "AND t.pilot<>'' AND t.pilot=?" : ''}
+    ORDER BY e.at_ms DESC,t.rowid DESC`).iterate(chat.id, req.user.tenant_id, req.params.spaceId, since, ...(pilot ? [pilot] : []));
   const events = db.prepare(`SELECT e.version,e.kind,e.step,e.run_id,e.message_id,e.at_ms,e.planned,e.return_category,r.agent_id,
       count(c.step) AS calls, count(c.total_tokens) AS reported, coalesce(sum(c.total_tokens),0) AS tokens
     FROM chat_task_events e LEFT JOIN agent_runs r ON e.kind='start' AND r.id=e.run_id

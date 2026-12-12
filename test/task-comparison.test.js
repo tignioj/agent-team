@@ -22,8 +22,8 @@ async function trial(t, suffix, lead = 'owner') {
   const run = (id, version, status) => request(editor, 'POST', path + '/tasks/' + id + '/run', { version, confirm_model: true }, status);
   const change = (id, version, action, extra) => request(action === 'submit' ? editor : owner, 'PUT', path + '/tasks/' + id,
     { action, version, ...extra });
-  const summary = (actor = owner, days = '30', status) => request(actor, 'GET',
-    path + '/tasks/comparison?days=' + days, undefined, status);
+  const summary = (actor = owner, days = '30', status, pilot) => request(actor, 'GET',
+    path + '/tasks/comparison?days=' + days + (pilot === undefined ? '' : '&pilot=' + encodeURIComponent(pilot)), undefined, status);
   return { ...state, chat: path, calls, make, run, change, summary, localStep, modelStep };
 }
 
@@ -94,6 +94,10 @@ test('失去任一历史依据时整单退出对比，撤权不会留下单独�
   const trimmed = await summary(editor);
   assert.equal(trimmed.total, 1);
   assert.doesNotMatch(JSON.stringify(trimmed), /受限业务|evidence/);
+  const hidden = await summary(editor, '30', 200, '受限业务');
+  assert.deepEqual(hidden, await summary(editor, '30', 200, '不存在'));
+  assert.equal(hidden.total, 0);
+  assert.doesNotMatch(JSON.stringify(hidden), /受限业务|evidence/);
   assert.deepEqual((await summary(owner)).overall[1].return_reasons, { evidence: 1 });
   assert.equal((await summary(owner)).total, 2);
   db.prepare('DELETE FROM chat_task_events WHERE task_id=?').run(manual.id);
@@ -102,7 +106,7 @@ test('失去任一历史依据时整单退出对比，撤权不会留下单独�
 });
 
 test('试点上限按最新可见任务计算，不能由不完整历史挤占名额', async t => {
-  const { make, db, summary } = await trial(t, 'comparison-limit');
+  const { make, db, summary, owner, editor } = await trial(t, 'comparison-limit');
   const original = await make([], '最旧');
   const now = Date.now();
   db.prepare('UPDATE chat_task_events SET at_ms=? WHERE task_id=?').run(now - 1000, original.id);
@@ -124,6 +128,21 @@ test('试点上限按最新可见任务计算，不能由不完整历史挤占�
   const clipped = await summary();
   assert.deepEqual([clipped.total, clipped.truncated, clipped.overall[0].cancelled], [200, true, 200]);
   assert.equal(clipped.groups.some(row => row.label === '最旧'), false);
+  const oldest = await summary(owner, '30', 200, '最旧');
+  assert.deepEqual([oldest.total, oldest.truncated, oldest.overall[0].pending], [1, false, 1]);
+  assert.deepEqual(oldest.groups.map(row => row.label), ['最旧']);
+  assert.equal((await summary(owner, '30', 200, '最')).total, 0);
+  assert.equal((await summary(owner, '30', 200, '%')).total, 0);
+  await summary(editor, '30', 403, '最旧');
+  await summary(owner, '30', 400, ' ');
+  await summary(owner, '30', 400, 'x'.repeat(33));
+  await summary(owner, '30', 400, '多\n行');
+  await make([], '同组 + & # é');
+  const normalized = await summary(owner, '30', 200, '同组 + & # e\u0301');
+  assert.deepEqual(normalized.groups.map(row => row.label), ['同组 + & # é']);
+  db.prepare("UPDATE chat_tasks SET pilot='近期' WHERE id='trial-200' OR id=?").run(original.id);
+  const recent = await summary(owner, '30', 200, '近期');
+  assert.deepEqual([recent.total, recent.truncated, recent.overall[0].cancelled], [200, true, 200]);
 });
 
 test('同样条数但流转不成立的执行记录不能计入完成率、用量或标签', async t => {

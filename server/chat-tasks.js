@@ -10,7 +10,7 @@ import { createArtifact } from './artifacts.js';
 import { indexStatus } from './document-access.js';
 import { indexWarning } from '../shared/source-status.ts';
 import { taskEvent, taskHistory } from './task-history.js';
-import { taskComparison } from './task-comparison.js';
+import { pilotLabel, taskComparison } from './task-comparison.js';
 import { pollingView } from './revalidated-view.js';
 import { parseTaskPlan, storedPlan } from './task-integrity.ts';
 import { isReturnCategory, isWorking, taskActions, transition } from '../shared/task-state.ts';
@@ -50,8 +50,7 @@ function create(req) {
   if (!reviewer || assigned === reviewer) fail(400, '请选择另一位非访客成员验收');
   const steps = stepsFor(req, body.steps ?? []);
   const title = requiredText(body.title, '任务标题', 100);
-  const pilot = body.pilot === undefined || body.pilot === '' ? '' : requiredText(body.pilot, '试点标签', 32).normalize('NFC');
-  if (/[\r\n\t]/.test(pilot)) fail(400, '试点标签请使用单行文字');
+  const pilot = body.pilot === undefined || body.pilot === '' ? '' : pilotLabel(body.pilot);
   deliveryFor(req).ensure({ assignee_id: assigned, reviewer_id: reviewer, step: 0,
     source_id: body.source_id, latest_id: body.source_id }, steps);
   const open = db.prepare("SELECT count(*) n FROM chat_tasks WHERE chat_id=? AND status NOT IN ('done','cancelled')").get(chat.id).n;

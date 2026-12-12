@@ -387,3 +387,50 @@ test('任务版本未变时撤销群内模型调用，恢复权限也需重开�
   await board.getByText('待验收', { exact: true }).waitFor();
   assert.equal(calls.length, 1);
 });
+
+test('试点标签在近期样本外仍可查，选择已知标签按整组计算，切换周期不沿用旧表', { timeout: 35000 }, async t => {
+  const { owner, a, b, post, api, root } = await fixture(t);
+  const chat = await post(owner, root + '/chats', { name: '早期试点', member_ids: [a.id], agent_ids: [] });
+  const path = root + '/chats/' + chat.id;
+  const message = await post(owner, path + '/messages', { content: '核对保修期' });
+  const old = '早期 + A&B#保修';
+  for (let i = 0; i < 202; i++) {
+    const task = await post(owner, path + '/tasks', { title: '核对 ' + i, chat_version: 1, source_id: message.id,
+      pilot: i === 0 ? old : i === 1 || i === 201 ? '跨期' : '近期', assignee_id: a.id, reviewer_id: b.id, steps: [] });
+    await api(owner, 'PUT', path + '/tasks/' + task.id, { version: 1, action: 'cancel' });
+  }
+  await owner.setViewportSize({ width: 390, height: 844 });
+  await owner.goto('/');
+  await button(owner, '打开导航').click();
+  await button(owner, '群聊').click();
+  await button(owner, '群任务').click();
+  const dialog = owner.getByRole('dialog');
+  await button(dialog, '试点对比').click();
+  const box = dialog.getByRole('textbox', { name: '完整试点标签' });
+  const label = dialog.getByRole('combobox', { name: '试点标签', exact: true });
+  const table = dialog.getByRole('table', { name: '试点指标对比' });
+  const count = async n => {
+    await table.getByRole('row').filter({ hasText: '创建任务' }).getByText(String(n), { exact: true }).waitFor();
+  };
+  await box.waitFor();
+  await count(200);
+  assert.doesNotMatch(await label.textContent(), /早期/);
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  if (process.env.BROWSER_SCREENS) await owner.screenshot({ path: 'output/playwright/pilot-lookup.png' });
+  await label.selectOption('跨期');
+  await count(2);
+  await button(dialog, '清除标签筛选').click();
+  await box.fill(old);
+  await button(dialog, '按标签查找').click();
+  await count(1);
+  await dialog.getByText('试点标签 · ' + old).waitFor();
+  await dialog.getByLabel('创建时间').selectOption('7');
+  await count(200);
+  assert.equal(await label.inputValue(), '');
+  await box.fill('无对应任务');
+  await box.press('Enter');
+  await dialog.getByText(/本周期内没有可比较/).waitFor();
+  assert.equal(await table.count(), 0);
+  await button(dialog, '清除标签筛选').click();
+  await count(200);
+});

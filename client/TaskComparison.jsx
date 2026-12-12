@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronLeft } from 'lucide-react';
 import { estimateCost } from '../shared/task-comparison.ts';
 import { returnCategories } from '../shared/task-state.ts';
@@ -80,10 +80,25 @@ function Results({ rows, price }) {
 export default function TaskComparison({ room, path, close }) {
   const [days, setDays] = useState(30);
   const [label, setLabel] = useState('');
+  const [exact, setExact] = useState(false);
   const [price, setPrice] = useState('');
   const revision = room.tasks.map(task => task.id + '/' + task.version + '/' + task.restricted).join(',');
-  const { data, error, reload } = useWorkspaceData(path + '/tasks/comparison?days=' + days, 30000, revision);
+  const query = new URLSearchParams({ days, ...(exact && { pilot: label }) });
+  const { data, error, reload } = useWorkspaceData(path + '/tasks/comparison?' + query, 30000, revision);
   const group = label && data?.groups.find(row => row.label === label);
+  const clipped = !exact && !!label && !!data?.truncated;
+  // A previously complete sample may cross the cap during a refresh. Do
+  // not briefly show a partial cohort or silently fall back to all tasks.
+  useEffect(() => { if (clipped) setExact(true); }, [clipped]);
+  function select(value) {
+    setLabel(value);
+    setExact(!!value && !!data?.truncated);
+  }
+  function lookup(event) {
+    event.preventDefault();
+    const value = new FormData(event.currentTarget).get('pilot').trim().normalize('NFC');
+    if (value) select(value);
+  }
   return <section className="stack pilot" aria-label="群任务试点对比">
     <div className="row between">
       <button className="text-btn" type="button" onClick={close}><ChevronLeft size={16} />返回群任务</button>
@@ -93,18 +108,29 @@ export default function TaskComparison({ room, path, close }) {
       <p className="muted">按创建时的 Agent 步骤数分组。选同一标签比较相似工作。</p></div>
     <div className="pilot-filters">
       <label className="field">创建时间<select value={days} onChange={e => {
-        setLabel(''); setDays(Number(e.target.value));
+        select(''); setDays(Number(e.target.value));
       }}>{[7,30,90].map(n => <option key={n} value={n}>近 {n} 天</option>)}</select></label>
-      <label className="field">试点标签<select value={group ? label : ''} disabled={!data?.groups.length}
-        onChange={e => setLabel(e.target.value)}>
+      {exact ? <div className="pilot-scope">
+        <span>{group ? '试点标签 · ' + group.label : '按完整标签筛选'}</span>
+        <button className="text-btn" onClick={() => select('')}>清除标签筛选</button>
+      </div> : <label className="field">试点标签<select value={group ? label : ''} disabled={!data?.groups.length}
+        onChange={e => select(e.target.value)}>
         <option value="">全部可见任务</option>
-        {data?.groups.map(item => <option key={item.label} value={item.label}>{item.label} · {item.total}</option>)}
-      </select></label>
+        {data?.groups.map(item => <option key={item.label} value={item.label}>
+          {item.label}{!data.truncated && ' · ' + item.total}
+        </option>)}
+      </select></label>}
     </div>
-    {error ? <p className="error" role="alert">{error}</p> : !data ? <p role="status">正在核对可见任务…</p>
-      : label && !group ? <div>所选标签已不可用。<button className="text-btn" onClick={() => setLabel('')}>查看全部</button></div>
+    {error ? <p className="error" role="alert">{error}</p> : !data || clipped ? <p role="status">正在核对可见任务…</p>
+      : label && !group ? <div role="status">本周期内没有可比较的同标签任务。
+        {!exact && <button className="text-btn" onClick={() => select('')}>查看全部</button>}</div>
       : !data.total ? <p className="chat-guard">这个周期内还没有可比较的任务。创建任务时可填写同一个试点标签。</p> : <>
-        {data.truncated && <p role="status">仅统计最新的 {data.limit} 个可见任务，可缩短时间范围。</p>}
+        {data.truncated && <p role="status">{exact ? '此标签下' : '当前'}仅统计最新的 {data.limit} 个可见任务。
+          {exact ? '可缩短时间范围。' : '选择标签可单独统计该组。找不到标签时可输入完整名称。'}</p>}
+        {data.truncated && !exact && <form className="pilot-lookup" onSubmit={lookup}>
+          <input name="pilot" maxLength={32} required pattern=".*\S.*" placeholder="输入完整标签" aria-label="完整试点标签" />
+          <button className="btn small" type="submit">按标签查找</button>
+        </form>}
         <Results rows={group?.summary ?? data.overall} price={price} />
         <label className="field">每百万 Token 综合单价（选填）
           <input type="number" min="0" step="any" value={price} onChange={e => setPrice(e.target.value)}

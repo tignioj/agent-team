@@ -2,6 +2,9 @@
 .pilot h3 { margin-bottom: 6px; }
 .pilot-filters { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 2fr); gap: 12px; }
 .pilot-filters .field, .pilot-filters select { min-width: 0; max-width: 100%; }
+.pilot-scope { display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 6px; font-size: 13px; overflow-wrap: anywhere; }
+.pilot-lookup { display: flex; align-items: center; gap: 8px; }
+.pilot-lookup input { min-width: 0; flex: 1; }
 .pilot-table { table-layout: fixed; font-variant-numeric: tabular-nums; white-space: normal; }
 .pilot-table :is(td, th) { text-align: right; vertical-align: middle; font-size: 13px; padding: 8px 10px; }
 .pilot-table th:first-child { text-align: left; width: 30%; }

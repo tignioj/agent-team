@@ -57,6 +57,7 @@ export function initialize() {
     addColumn('artifact_citations', 'cited', 'INTEGER CHECK(cited IN (0,1))');
     addColumn('chat_messages', 'reply_to', 'INTEGER REFERENCES chat_messages(id)');
     addColumn('chat_tasks', 'pilot', "TEXT NOT NULL DEFAULT ''");
+    db.exec("CREATE INDEX IF NOT EXISTS tasks_by_pilot ON chat_tasks(chat_id,pilot) WHERE pilot<>''");
     addColumn('chat_task_events', 'return_category', `TEXT CHECK(return_category IS NULL OR
       (kind='return' AND return_category IN ('evidence','accuracy','coverage','version','format','other')))`);
     addColumn('chat_messages', 'lineage', "TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(lineage))");
