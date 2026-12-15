@@ -94,7 +94,7 @@ export function taskList(req, chat, agents, reader) {
     const steps = plan.map(row => {
       const agent = agents.find(a => a.id === row.agent_id);
       if (!agent) return { blocked: 'Agent 已移除或不可见' };
-      return { ...row, name: agent.name, engine: agent.engine,
+      return { ...row, name: agent.name, engine: agent.engine, model: agent.model,
         blocked: agent.version !== row.version ? 'Agent 已更新，请重新编排' : agent.blocked };
     });
     const output = task.artifact_id && reports.get(task.artifact_id);
@@ -232,7 +232,8 @@ async function advance(req, res) {
     return { chat, task, steps, next, parent, source, config, started };
   });
   req.params.id = next.agent_id;
-  req.body = { space_id: req.params.spaceId, task: next.task, q: next.q, version: next.version, confirm_model: body.confirm_model };
+  req.body = { space_id: req.params.spaceId, task: next.task, q: next.q, version: next.version,
+    confirm_model: body.confirm_model, model_version: body.model_version };
   let running = null;
   const result = await runAgent(req, {
     background: source.message.id === parent.message.id ? [source.context] : [source.context, parent.context],

@@ -45,7 +45,7 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source, faile
         await api(path + '/tasks', { method: 'POST', body: { ...body, source_id: source.id } });
       } else {
         await api(path + '/tasks/' + task.id + (run ? '/run' : ''), { method: run ? 'POST' : 'PUT',
-          body: { ...body, version, confirm_model: form.confirm === 'on', confirm_publish: publish } });
+          body: { ...body, version, confirm_model: form.confirm === 'on', model_version: run ? step?.model?.version : undefined, confirm_publish: publish } });
       }
     } catch (error) {
       if (!run) {
@@ -89,8 +89,8 @@ function TaskAction({ room, task, path, action, me, cancel, saved, source, faile
     {action === 'run' && step && <>
       <p>以你的权限调用「{step.name}」完成第 {task.step + 1} 步，结果将发送到群聊。</p>
       {task.retry_reason && <p className="chat-guard">本次重试计入新的运行用量，保留此前已完成的步骤。</p>}
-      {step.engine === 'model' && <label className="row"><input key={room.version} type="checkbox" required name="confirm" disabled={running || !!stale || recipients.changed} />
-        同意将原消息、上一步结果、步骤说明及命中资料发送给模型</label>}
+      {step.engine === 'model' && <label className="row"><input key={[room.version, step.model?.version].join(':')} type="checkbox" required name="confirm" disabled={running || !!stale || recipients.changed} />
+        同意将原消息、上一步结果、步骤说明及命中资料发送给模型{step.model && '「' + step.model.name + '」'}</label>}
     </>}
     {action === 'submit' && <label className="field">核实结果<textarea required name="content" maxLength={4000} rows={4} /></label>}
     {action === 'return' && <>

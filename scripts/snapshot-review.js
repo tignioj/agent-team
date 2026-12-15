@@ -13,6 +13,7 @@ const categories = {
   content: ['resource.create','resource.update','kb.delete','document.create','document.update',
     'document.remove','draft.approve','agent.rebind','chat.task','conversation.delete','memory.change'],
   execution: ['agent.policy','agent.limits','tool.configure','sandbox.configure','app.deploy','app.rollback','app.stop',
+    'model.create','model.update','model.enable','model.disable','model.delete',
     'source.register','source.remove','source.create','source.disconnect','source.sync','source.requirement',
     'source.credential','source.schedule','source.unschedule','mcp.create','mcp.stop','skill.enable','skill.disable'],
 };

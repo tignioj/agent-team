@@ -19,6 +19,7 @@ import registerConversations, { personalContext, privateMatches, saveTurn } from
 import registerPreviews, { rememberPreview } from './run-previews.js';
 import { alternateQuery } from '../shared/search-aliases.ts';
 import registerAgentUpdates, { updatedConfig } from './agent-updates.js';
+import { modelConnection } from './models.js';
 
 function authorize(req, check, updates) {
   check?.();
@@ -31,6 +32,9 @@ function authorize(req, check, updates) {
   if (!stored) fail(409, '请先配置 Agent 能力');
   const config = updates ? updatedConfig(user, path, resource, stored, updates) : stored;
   const scope = executionScope(user, path, resource, config);
+  if (body.model_version !== undefined && body.model_version !== scope.model?.version) {
+    fail(409, '模型配置已更新，请刷新后重新确认');
+  }
   const output = body.output ?? 'preview';
   if (body.use_sandbox === true) {
     if (!scope.sandbox) fail(403, '此 Agent 未获本空间沙箱执行权限');
@@ -126,7 +130,7 @@ function retrieve(auth, terms) {
 function prepare(req, { check, sessionId, background = [], updates }) {
   const { user, body } = req;
   const allowed = ['space_id', 'shared_id', 'version', 'q', 'task', 'output', 'name', 'confirm_model',
-    'use_sandbox', 'session_id', 'sandbox_version', 'memory_refs', 'attachment', 'conversation', 'tool_result', 'file_job'];
+    'use_sandbox', 'session_id', 'sandbox_version', 'model_version', 'memory_refs', 'attachment', 'conversation', 'tool_result', 'file_job'];
   if (Object.keys(body).some(key => !allowed.includes(key))) fail(400, '不支持在运行时修改权限、数据源或工具');
   const auth = authorize(req, check, updates);
   const { path, resource, config, output, sandbox, personal } = auth;
@@ -175,20 +179,20 @@ function localReport(run) {
 // Only the explicit sandbox mode can turn a model response into code.
 // The model cannot select a provider, a session or any network destination.
 async function callModel(req, run, step, messages, maxTokens) {
-  const url = URL.parse(process.env.AGENT_MODEL_URL ?? '');
-  const model = process.env.AGENT_MODEL_NAME;
-  const local = url?.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if (!url || !model || (!local && url.protocol !== 'https:') || url.username || url.password) {
-    fail(424, '模型服务尚未配置');
-  }
+  const { url, token } = withSession(req, () => {
+    const current = recheck(req, run);
+    const connection = modelConnection(req.user.tenant_id, current.model);
+    bookRequest(run, current, step);
+    return connection;
+  });
   const headers = { 'Content-Type': 'application/json' };
-  if (process.env.AGENT_MODEL_KEY) headers.Authorization = 'Bearer ' + process.env.AGENT_MODEL_KEY;
-  withSession(req, () => bookRequest(run, recheck(req, run), step));
+  if (token) headers.Authorization = 'Bearer ' + token;
   const content = await requestModel(run.key, step, url, {
     method: 'POST', headers, redirect: 'error',
-    body: JSON.stringify({ model, messages, max_tokens: maxTokens, stream: false }),
+    body: JSON.stringify({ model: run.model.model, messages, max_tokens: maxTokens, stream: false }),
   });
   try {
+    if (token && typeof content === 'string' && content.includes(token)) throw new Error();
     return requiredText(content, '模型响应', 32000);
   } catch {
     fail(424, '模型调用失败或响应无效，请检查模型服务');
@@ -254,6 +258,9 @@ function recheck(req, run) {
   if (!db.prepare(`SELECT 1 FROM agent_runs WHERE id=? AND status='running'
     AND created_at>datetime('now','-2 minutes')`).get(run.key)) fail(409, '任务已结束');
   const current = authorize(req, run.check, run.updates);
+  if (current.model?.id !== run.model?.id || current.model?.version !== run.model?.version) {
+    fail(409, '运行期间模型配置已变更，请重新确认后运行');
+  }
   if (current.sandbox?.version !== run.sandbox?.version) fail(403, '运行期间沙箱配置已变更');
   if (current.resource.grant_id !== run.resource.grant_id || current.limit < run.matches.length ||
       current.sources.some((s, i) => s.grant !== run.sources[i].grant)) fail(403, '运行期间授权已变更');

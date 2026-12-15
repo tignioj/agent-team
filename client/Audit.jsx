@@ -11,6 +11,8 @@ const operations = {
   'admin.reject': '拒绝企业管理交接', 'admin.accept': '接受企业管理交接',
   'oidc.provision': '单点登录加入企业', 'oidc.link': '绑定企业身份',
   'skill.create': '创建技能', 'skill.update': '更新技能', 'skill.enable': '启用技能', 'skill.disable': '停用技能',
+  'model.create': '添加模型', 'model.update': '编辑模型', 'model.enable': '启用模型',
+  'model.disable': '停用模型', 'model.delete': '删除模型',
   'agent.model': '调用模型', 'agent.start': '启动 Agent', 'agent.complete': '完成 Agent 任务', 'agent.failed': 'Agent 任务失败',
   'agent.rebind': '更新知识库绑定',
   'agent.stop': '停止 Agent 任务', 'agent.interrupted': '服务重启中断任务',

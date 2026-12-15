@@ -19,8 +19,8 @@ export async function modelWorkspace(t, respond) {
   await once(stub, 'listening');
   t.after(() => { stub.closeAllConnections(); stub.close(); });
   const { tenant } = await api(owner, 'GET', '/session');
-  const base = await restart({ AGENT_MODEL_TENANT_ID: tenant.id, AGENT_MODEL_NAME: 'mock',
-    AGENT_MODEL_URL: 'http://127.0.0.1:' + stub.address().port });
+  const modelUrl = 'http://127.0.0.1:' + stub.address().port;
+  const base = await restart({ AGENT_MODEL_TENANT_ID: tenant.id, AGENT_MODEL_NAME: 'mock', AGENT_MODEL_URL: modelUrl });
   await api(owner, 'PUT', root + '/agent-policy', { version: 0, allow_model: true });
-  return { ...state, calls, base };
+  return { ...state, calls, base, modelUrl };
 }

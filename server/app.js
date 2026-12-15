@@ -7,6 +7,7 @@ import registerAccounts from './accounts.js';
 import registerSpaces from './spaces.js';
 import registerResources from './resources.js';
 import registerAgents from './agents.js';
+import registerModels from './models.js';
 import registerChats from './chats.js';
 import registerSandbox from './sandbox.js';
 import registerApps from './apps.js';
@@ -104,6 +105,7 @@ export function createApp() {
   registerResources(app);
   registerKnowledge(app);
   registerAgents(app);
+  registerModels(app);
   registerChats(app);
   registerSandbox(app);
   registerApps(app);

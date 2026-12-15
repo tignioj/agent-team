@@ -249,7 +249,7 @@ export function ChatComposer({ room, path, sent, hidden, quote, lostQuote, clear
   useLayoutEffect(() => {
     setInclude(false);
     setConsent(false);
-  }, [quote?.id, lostQuote, target, sandbox, blocked, room.version, audience]);
+  }, [quote?.id, lostQuote, target, sandbox, blocked, room.version, audience, agent?.model?.version]);
   const limit = !agent ? 4000 : model ? 1000 : runScript ? 8000 : 80;
   const prompt = !agent ? '发送群消息' : model ? (runScript ? '描述需要用 Python 完成的任务' : '输入任务说明')
     : runScript ? '输入 Python 脚本，例如 print(sum(range(10)))' : '输入检索关键词，例如「保修期」';
@@ -271,6 +271,7 @@ export function ChatComposer({ room, path, sent, hidden, quote, lostQuote, clear
         body.agent_id = agent.id;
         body.version = agent.version;
         if (model) body.confirm_model = true;
+        if (model) body.model_version = agent.model?.version;
         if (model && !runScript && keyword.trim()) body.q = keyword.trim();
         if (runScript) {
           body.use_sandbox = true;
@@ -333,7 +334,8 @@ export function ChatComposer({ room, path, sent, hidden, quote, lostQuote, clear
       <input type="checkbox" checked={include} disabled={unavailable} onChange={e => { setInclude(e.target.checked); setConsent(false); }} />
       同时把引用的消息发给模型作为背景（最多 4000 字）</label>}
     {model && <label className="row chat-consent"><input type="checkbox" required checked={consent} disabled={unavailable}
-      onChange={e => setConsent(e.target.checked)} />{runScript ? '允许将任务发送至模型服务并在沙箱中执行生成的 Python 脚本' : '允许将本次任务和命中资料发送至模型服务'}</label>}
+      onChange={e => setConsent(e.target.checked)} />{runScript ? '允许将任务发送至模型' : '允许将本次任务和命中资料发送至模型'}
+      {agent.model && '「' + agent.model.name + '」'}{runScript && '并在沙箱中执行生成的 Python 脚本'}</label>}
     {(blocked || (error && !(changed && error.status === 409))) &&
       <p className="error" role="alert">{blocked ? '当前无法调用此 Agent，请重新选择。' : error.message}</p>}
     <div className="row between chat-send">

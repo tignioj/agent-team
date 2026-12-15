@@ -47,7 +47,10 @@ export function AgentFields({ context, resource, initialSource, onReady, createL
     options.sources.some(s => keyFor(s) === keyFor(ref) && (ref.shared_id ? s.version === ref.version : s.version >= ref.version)
       && (ref.mode !== 'read' || s.can_read)));
   const aliasIssue = aliasError(config.aliases);
-  const ready = bindingsReady && !aliasIssue;
+  const modelId = config.model_id ?? (original?.engine === 'model' ? 'env' : '');
+  const models = options?.models ?? [];
+  const selected = models.find(item => item.id === modelId);
+  const ready = bindingsReady && !aliasIssue && (config.engine !== 'model' || !!selected || !options?.models);
   useLayoutEffect(() => { onReady(ready); }, [ready, onReady]);
   if (error) return <p className="error">{error}</p>;
   if (!options) return <p className="muted">正在加载可用能力…</p>;
@@ -60,17 +63,27 @@ export function AgentFields({ context, resource, initialSource, onReady, createL
   const missing = config.sources.filter(item => !options.sources.some(s => keyFor(s) === keyFor(item)));
   const scriptsOnly = canScript && !config.sources.length;
   const localScript = scriptsOnly && config.engine === 'local';
-  const saved = localScript ? { ...config, skill: null, skills: undefined } : config;
+  const saved = { ...config, model_id: config.engine === 'model' ? selected?.id : undefined,
+    ...(localScript && { skill: null, skills: undefined }) };
   return <>
     <input type="hidden" name="agent" value={JSON.stringify(saved)} />
     <div className="form-grid">
       <label className="field">执行引擎
-        <select value={config.engine} onChange={e => change({ engine: e.target.value })}>
+        <select value={config.engine} onChange={e => change({ engine: e.target.value,
+          model_id: modelId || (models.length === 1 ? models[0].id : undefined) })}>
           <option value="local">{canScript ? '本地执行' : '本地摘录'}</option>
-          <option value="model" disabled={!options.model || !options.policy.allow_model}>模型生成{!options.model ? '（未配置）' : !options.policy.allow_model ? '（策略未开启）' : ''}</option>
+          <option value="model" disabled={!options.model || !options.policy.allow_model}>模型生成{!options.model ? '（暂无可用模型）' : !options.policy.allow_model ? '（策略未开启）' : ''}</option>
         </select>
       </label>
+      {config.engine === 'model' && options.models && <label className="field">选择模型
+        <select required value={selected?.id ?? ''} onChange={e => change({ model_id: e.target.value })}>
+          <option disabled value="">{modelId ? '原模型不可用，请重新选择' : '请选择模型'}</option>
+          {models.map(item => <option value={item.id} key={item.id}>{item.name} · {item.model}</option>)}
+        </select>
+      </label>}
     </div>
+    {!options.model ? <small className="muted">如需模型生成，请联系企业管理员在「模型管理」添加或启用模型。</small> :
+      !options.policy.allow_model && <small className="muted">请空间所有者在「技能与配额 → 资源控制」开启「允许模型处理空间资料」。</small>}
     {!localScript && <SkillBindings {...{ options, config, change }} />}
     <ToolBindings tools={options.tools} selected={config.tools} change={change} />
     {config.engine === 'model' && <label className="field">模型指令<textarea maxLength={4000} rows={3}
@@ -161,7 +174,7 @@ export default function AgentConsole({ resource, context, space, history, openAr
     if (sandbox) return;
     const confirmation = form.current?.elements.namedItem('confirm');
     if (confirmation) confirmation.checked = false;
-  }, [conversation.payload, sandbox]);
+  }, [conversation.payload, sandbox, agent?.model?.version]);
   const sharedOutput = !sandbox && !conversation.privateRun;
   const files = useSandboxFiles({ context, resource, sandbox: ready && sandbox, busy });
   useEffect(() => { if (conversation.privateRun) setOutput('preview'); }, [conversation.privateRun]);
@@ -196,7 +209,7 @@ export default function AgentConsole({ resource, context, space, history, openAr
     if (!sandbox && trial && !trial.opened) setTrial(current => current && { ...current, attempts: current.attempts + 1 });
     try {
       const response = await api(path, { method: 'POST', body: {
-        ...context, q: values.q, task: values.task, confirm_model: values.confirm === 'on',
+        ...context, q: values.q, task: values.task, confirm_model: values.confirm === 'on', model_version: agent.model?.version,
         ...(sandbox ? { use_sandbox: true, sandbox_version: agent.sandbox.version,
           ...(files.single ? { file_job: { ...files.spec, confirm: values.file_confirm === 'on' } } : { session_id: session ?? undefined }) }
           : { ...conversation.payload, output: sharedOutput ? output : 'preview', name: values.name }),
@@ -218,6 +231,7 @@ export default function AgentConsole({ resource, context, space, history, openAr
     {resource.content && <p className="agent-text">{resource.content}</p>}
     {agent && <div className="agent-abilities row">
       <span className="badge"><Bot size={14} />{agent.engine === 'local' && !agent.sources_count ? 'Python 3' : engines[agent.engine]}</span>
+      {agent.model && <span className="badge green">{agent.model.name} · {agent.model.model}</span>}
       {agent.sandbox && <span className="badge green"><Box size={14} />{providerName(agent.sandbox.provider)}</span>}
       {agent.sources ? agent.sources.map((s, i) =>
         <span className="badge" key={i}><BookOpen size={14} />{s.name} · v{s.version} · {s.mode === 'read' ? '上下文' : '片段'}</span>)
@@ -254,7 +268,7 @@ export default function AgentConsole({ resource, context, space, history, openAr
           </label> : <>
             <label className="field">脚本任务<textarea name="task" required maxLength={1000} rows={3}
               placeholder="例如，计算 1 到 100 的平方和并输出结果。" /></label>
-            <label className="row"><input name="confirm" type="checkbox" required disabled={busy} />允许将任务发送至模型，并在沙箱中执行模型生成的脚本</label>
+            <label className="row"><input key={agent.model?.version} name="confirm" type="checkbox" required disabled={busy} />允许将任务发送至模型「{agent.model?.name ?? '部署默认模型'}」，并在沙箱中执行模型生成的脚本</label>
           </>}
         </> : agent.engine === 'local'
           ? <label className="field">检索关键词<input name="q" required maxLength={80} value={question.q} disabled={busy}
@@ -264,7 +278,7 @@ export default function AgentConsole({ resource, context, space, history, openAr
             disabled={busy} onChange={e => setQuestion({ ...question, task: e.target.value })} placeholder="根据资料，说明不同产品的保修政策。" /></label>
           <label className="field">检索关键词（可选）<input name="q" maxLength={80} value={question.q} disabled={busy}
             onChange={e => setQuestion({ ...question, q: e.target.value })} placeholder="留空时由模型提取最多 3 个检索词" /></label>
-          <label className="row"><input name="confirm" type="checkbox" required disabled={busy} />允许将本次任务、命中资料{conversation.privateRun && '、对话上下文及所选的记忆、附件或工具结果'}发送至部署方配置的模型服务</label>
+          <label className="row"><input name="confirm" type="checkbox" required disabled={busy} />允许将本次任务、命中资料{conversation.privateRun && '、对话上下文及所选的记忆、附件或工具结果'}发送至模型「{agent.model?.name ?? '部署默认模型'}」</label>
         </>}
         <div className="agent-output row">
           {sharedOutput && <label className="field">输出方式<select value={output} onChange={e => setOutput(e.target.value)}>

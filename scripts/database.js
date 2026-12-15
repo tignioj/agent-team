@@ -76,6 +76,7 @@ async function upgrade(file, restore) {
         DELETE FROM skill_offers;
         DELETE FROM source_schedules;
         UPDATE space_sources SET token=X'' WHERE token IS NOT NULL;
+        UPDATE tenant_models SET enabled=0,version=version+1,token=CASE WHEN token IS NOT NULL THEN X'' END;
         UPDATE data_connections SET syncing_until=NULL, sync_id=NULL, expires_at=NULL;
         DELETE FROM sandbox_instances;
         UPDATE sandbox_settings SET provider=NULL,version=version+1 WHERE provider IS NOT NULL;

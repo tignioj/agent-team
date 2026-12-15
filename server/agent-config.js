@@ -7,6 +7,7 @@ import { selectable, validateTools } from './tool-config.js';
 import { bindings, parameters, renderSkill } from '../shared/skills.ts';
 import { parseAliases } from '../shared/search-aliases.ts';
 import { limitDefaults, policyDefaults } from './agent-defaults.ts';
+import { modelOptions, selectedModel } from './models.js';
 
 const flags = ['enabled', 'allow_model', 'allow_file', 'allow_app'];
 const ceilings = { daily: 10000, per_member: 10000, concurrent: 16, max_results: 12, daily_model_calls: 20000 };
@@ -175,13 +176,17 @@ export function resolveSource(user, path, ref) {
 }
 
 function validateConfig(user, path, input, resourceId) {
-  checkKeys(input, ['engine', 'instructions', 'sources', 'skill', 'skills', 'tools', 'outputs', 'max_results', 'search_mode', 'aliases']);
+  checkKeys(input, ['engine', 'model_id', 'instructions', 'sources', 'skill', 'skills', 'tools', 'outputs', 'max_results', 'search_mode', 'aliases']);
   let aliases;
   try { aliases = input.aliases === undefined ? [] : parseAliases(input.aliases); }
   catch (error) { fail(400, error.message); }
   if (input.search_mode !== undefined && !['exact', 'hybrid'].includes(input.search_mode)) fail(400, '检索方式无效');
   const { engine = 'local', instructions = '', outputs = [], sources } = input;
   if (!['local', 'model'].includes(engine)) fail(400, '执行引擎无效');
+  if (input.model_id !== undefined) {
+    if (engine !== 'model' || typeof input.model_id !== 'string') fail(400, '模型选择无效');
+    if (!selectedModel(user.tenant_id, input.model_id)) fail(400, '请选择本企业已启用的模型');
+  }
   if (typeof instructions !== 'string' || instructions.length > 4000 || instructions.includes('\0')) fail(400, '任务指令无效');
   if (!Array.isArray(outputs) || outputs.length > 2 || outputs.some(kind => !['file', 'app'].includes(kind))) {
     fail(400, '不支持该产物类型');
@@ -215,6 +220,7 @@ function validateConfig(user, path, input, resourceId) {
   if (new Set(skills.map(s => s.id)).size !== skills.length) fail(400, '同一技能只能绑定一次');
   const tools = validateTools(user, path, input.tools);
   return { engine, instructions, outputs: [...new Set(outputs)], sources: refs,
+    ...(input.model_id && { model_id: input.model_id }),
     ...(aliases.length && { aliases }),
     ...(tools.length && { tools }),
     ...(input.skills ? { skills } : { skill: skills[0] ?? null }),
@@ -226,11 +232,6 @@ export function saveAgentVersion(user, path, resourceId, version, input) {
   const config = input === undefined ? agentConfig(user, resourceId, version - 1) : validateConfig(user, path, input, resourceId);
   if (config) db.prepare('INSERT INTO agent_versions(tenant_id, resource_id, version, config) VALUES (?,?,?,?)')
     .run(user.tenant_id, resourceId, version, JSON.stringify(config));
-}
-
-export function modelAvailable(tenant) {
-  const allowed = process.env.AGENT_MODEL_TENANT_ID || process.env.OIDC_TENANT_ID;
-  return tenant === allowed && !!process.env.AGENT_MODEL_URL && !!process.env.AGENT_MODEL_NAME;
 }
 
 // The console checks the same policies as execution. Only show dependency
@@ -257,17 +258,20 @@ export function executionScope(user, path, resource, config) {
     index.failed += status.failed;
     if (status.gap && index.gap !== 'required') index.gap = status.gap;
   }
+  let model;
   if (config.engine === 'model') {
     if (caps.some(p => !p.allow_model) || sources.some(s => !policy(user.tenant_id, s.space).allow_model)) {
       fail(403, '相关空间或 Agent 未允许模型处理数据');
     }
-    if (!modelAvailable(user.tenant_id)) fail(424, '企业模型服务尚未配置');
+    model = selectedModel(user.tenant_id, config.model_id);
+    if (!model) fail(424, config.model_id ? '所选模型不可用，请联系企业管理员或编辑 Agent 更换模型'
+      : '企业模型服务尚未配置，请编辑 Agent 选择可用模型');
   }
   const outputs = config.outputs.filter(kind => caps.every(p => p['allow_' + kind]));
   const limit = Math.min(config.max_results, ...policies.map(p => p.max_results));
   const sandbox = !path.shared_id && limits.allow_script && connectedSandbox(user.tenant_id, path.space_id);
   if (!sources.length && !sandbox) fail(403, '此 Agent 需要本空间接入沙箱并允许执行脚本');
-  return { limits, spaces, policies, skill, skills, sources, outputs, limit, sandbox, index };
+  return { limits, spaces, policies, skill, skills, sources, outputs, limit, sandbox, index, model };
 }
 
 export function agentDetails(user, path, resource, version) {
@@ -279,6 +283,7 @@ export function agentDetails(user, path, resource, version) {
   if (resource.can_run) {
     try {
       const scope = executionScope(user, path, resource, config);
+      if (scope.model) options.model = scope.model;
       options.index = scope.index;
       options.search_mode = config.search_mode ?? 'exact';
       if (config.sources.length && config.search_mode === 'hybrid' && config.aliases?.length) options.has_aliases = true;
@@ -315,9 +320,10 @@ function choices(req) {
       .map(({ id, name, version, can_read, space_name }) => ({
         id, name, version, can_read, space_name, shared_id: hub.id, hub: hub.name,
       })));
+  const models = modelOptions(user.tenant_id);
   return { sources, skills: listSkills(req).filter(skill => skill.enabled), policy: policy(user.tenant_id, spaceId),
     tools: selectable(user, { space_id: spaceId, shared_id: null }).map(t => t.descriptor),
-    model: modelAvailable(user.tenant_id), sandbox: connectedSandbox(user.tenant_id, spaceId) };
+    models, model: models.length > 0, sandbox: connectedSandbox(user.tenant_id, spaceId) };
 }
 
 export default function registerAgentConfig(app) {

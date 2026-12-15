@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { button, fixture, focus } from './fixture.js';
+import { modelWorkspace } from './model.js';
+
+test('未配置部署模型时可直接保存局域网 HTTP 地址', { timeout: 20000 }, async t => {
+  const { admin, base } = await fixture(t);
+  const url = 'http://istoreos.local:3000/v1/chat/completions';
+  await admin.goto(base);
+  await button(admin, '模型管理').click();
+  await button(admin, '添加模型').click();
+  const form = admin.getByRole('dialog');
+  await form.getByLabel('显示名称').fill('局域网模型');
+  await form.getByLabel('模型标识').fill('local-chat');
+  await form.getByLabel('接口地址').fill(url);
+  await form.getByLabel('API Key').fill('test-only-key');
+  await button(form, '保存模型').click();
+  const row = admin.locator('.model-entry').filter({ hasText: url });
+  await row.getByText('已启用').waitFor();
+  await button(row, '编辑').click();
+  assert.equal(await form.getByLabel('接口地址').inputValue(), url);
+});
+
+test('企业管理员维护模型，空间所有者创建和切换 Agent 模型，停用后明确重选', { timeout: 40000 }, async t => {
+  const { admin, owner, base, modelUrl, calls } = await modelWorkspace(t, body => body.model + ' 回答 [1]');
+  await admin.goto(base);
+  await button(admin, '模型管理').click();
+  await admin.getByText('环境变量 · 只读').waitFor();
+  const form = admin.getByRole('dialog');
+  for (const [name, model] of [['快速问答', 'fast-chat'], ['深度分析', 'deep-chat']]) {
+    await button(admin, '添加模型').click();
+    await form.getByLabel('显示名称').fill(name);
+    await form.getByLabel('模型标识').fill(model);
+    await form.getByLabel(/接口地址/).fill(modelUrl);
+    await form.getByLabel('API Key').fill('test-only-key');
+    await button(form, '保存模型').click();
+    await admin.getByText(name, { exact: true }).waitFor();
+  }
+  const row = admin.locator('.model-entry').filter({ hasText: '深度分析' });
+  await button(row, '编辑').click();
+  assert.equal(await form.getByLabel('API Key', { exact: true }).inputValue(), '');
+  await form.getByLabel('显示名称').fill('综合分析');
+  await button(form, '保存更改').click();
+  const renamed = admin.locator('.model-entry').filter({ hasText: '综合分析' });
+  await renamed.waitFor();
+  await admin.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await admin.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await owner.goto(base);
+  await button(owner, '新建 Agent').click();
+  assert.equal(await button(owner, '模型管理').count(), 0);
+  const dialog = owner.getByRole('dialog');
+  await dialog.getByLabel('资源名称').fill('服务问答');
+  await dialog.getByLabel('执行引擎').selectOption('model');
+  await dialog.getByRole('checkbox', { name: /产品手册 · v2/ }).check();
+  const select = dialog.getByLabel('选择模型');
+  assert.equal(await select.inputValue(), '');
+  assert.ok(await button(dialog, '创建 Agent').isDisabled());
+  await select.selectOption({ label: '快速问答 · fast-chat' });
+  if (process.env.BROWSER_SCREENS) await owner.screenshot({ path: 'output/playwright/model-picker.png' });
+  await button(dialog, '创建 Agent').click();
+  const run = owner.locator('form.agent-run');
+  async function ask(name, model) {
+    await run.getByLabel('任务说明').fill('保修多久？');
+    await run.getByLabel(/检索关键词/).fill('保修期');
+    await run.getByLabel(new RegExp('允许将本次任务.*' + name)).check();
+    await button(run, '运行 Agent').click();
+    await owner.getByText(new RegExp(model + ' 回答')).first().waitFor();
+    assert.equal(calls.at(-1).model, model);
+  }
+  await ask('快速问答', 'fast-chat');
+  await button(owner, '编辑 Agent').click();
+  assert.equal(await select.locator('option:checked').innerText(), '快速问答 · fast-chat');
+  await select.selectOption({ label: '综合分析 · deep-chat' });
+  await button(dialog, '保存新版本').click();
+  await owner.getByText('综合分析 · deep-chat', { exact: true }).waitFor();
+  await ask('综合分析', 'deep-chat');
+  await button(renamed, '停用').click();
+  await button(form, '确认停用').click();
+  await renamed.getByText('已停用').waitFor();
+  await focus(owner);
+  await owner.getByText(/所选模型不可用/).waitFor();
+  await button(owner, '编辑 Agent').click();
+  assert.equal(await select.inputValue(), '');
+  assert.equal(await select.locator('option:checked').innerText(), '原模型不可用，请重新选择');
+  assert.ok(await button(dialog, '保存新版本').isDisabled());
+  await dialog.getByLabel('执行引擎').selectOption('local');
+  await button(dialog, '保存新版本').click();
+  await run.getByLabel('检索关键词', { exact: true }).waitFor();
+  await button(admin, '删除 综合分析').click();
+  await button(form, '确认删除').click();
+  await renamed.waitFor({ state: 'detached' });
+});

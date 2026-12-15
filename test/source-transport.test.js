@@ -36,6 +36,7 @@ test('连接时仅使用校验过的 DNS 答案，每次请求重新检查，拒
     throw new Error('没有实际网络请求');
   });
   await assert.rejects(fetchSource('https://[::1]/', {}), { status: 400 });
+  await assert.rejects(fetchSource('http://feed.example/', {}), { status: 400 });
   assert.equal(request.mock.callCount(), 0);
   await assert.rejects(fetchSource('https://feed.example', {}), /没有实际网络请求/);
   const lookup = promisify(request.mock.calls[0].arguments[1].lookup);

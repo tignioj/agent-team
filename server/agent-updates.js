@@ -3,6 +3,7 @@ import { activeMember, readVersion, recordVersion, requireResource, resourceLook
 import { agentConfig, saveAgentVersion } from './agent-config.js';
 import { indexStatus, listDocuments } from './document-access.js';
 import { pendingPlans } from './pending-plans.js';
+import { selectedModel } from './models.js';
 
 function local(req) {
   const path = { space_id: req.params.spaceId, shared_id: null };
@@ -128,6 +129,7 @@ function details(req) {
   const config = agentConfig(user, resource.id, resource.version);
   if (!config) fail(409, 'Agent 尚未配置');
   const item = changes(resource, config, catalog(user, path));
+  if (config.engine === 'model') item.model = selectedModel(user.tenant_id, config.model_id);
   const agents = resourceLookup(user, path, 'agent');
   const tasks = [];
   for (const task of pendingPlans(user, path, agents, resource.id)) {
@@ -164,9 +166,9 @@ export default function registerAgentUpdates(app, runAgent) {
   app.get(root + '/:id', route(details));
   app.put(root + '/:id', route(save));
   app.post(root + '/:id/preview', async (req, res) => {
-    const { updates, version, q, task, confirm_model, ...extra } = req.body;
+    const { updates, version, q, task, confirm_model, model_version, ...extra } = req.body;
     if (!Array.isArray(updates) || Object.keys(extra).length) fail(400, '仅支持试问所选版本');
-    req.body = { space_id: req.params.spaceId, version, q, task, confirm_model };
+    req.body = { space_id: req.params.spaceId, version, q, task, confirm_model, model_version };
     res.json(await runAgent(req, { updates }));
   });
 }

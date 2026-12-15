@@ -59,7 +59,8 @@ function Compare({ item, space, saved, openAgent, close }) {
     setError('');
     setResult(null);
     try {
-      setResult(await api(path + '/preview', { method: 'POST', body: { ...payload, q, task, confirm_model: consent === 'on' } }));
+      setResult(await api(path + '/preview', { method: 'POST', body: { ...payload, q, task,
+        confirm_model: consent === 'on', model_version: item.model?.version } }));
     } catch (error) { setError(error.message); }
     finally { setBusy(false); }
   }
@@ -90,8 +91,8 @@ function Compare({ item, space, saved, openAgent, close }) {
         <label className="field">试问关键词{model && '（可选）'}
           <input name="q" required={!model} maxLength={80} placeholder="输入需要核实的词语" disabled={busy} />
         </label>
-        {model && <label className="row"><input type="checkbox" name="consent" required disabled={busy} />
-          同意将本次任务和命中资料发送至已配置的模型</label>}
+        {model && <label className="row"><input key={item.model?.version} type="checkbox" name="consent" required disabled={busy} />
+          同意将本次任务和命中资料发送至已配置的模型{item.model && '「' + item.model.name + '」'}</label>}
         <div className="row"><button className="btn" disabled={!enabled || busy}>
           <Play />{busy ? '正在试问…' : '试问所选版本'}</button></div>
         {error && <p className="error" role="alert">{error}</p>}

@@ -1,3 +1,16 @@
+-- Agent versions only reference the id. Credentials never enter their JSON.
+CREATE TABLE IF NOT EXISTS tenant_models (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id),
+  name TEXT NOT NULL COLLATE NOCASE,
+  model TEXT NOT NULL,
+  url TEXT NOT NULL,
+  token BLOB,
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+  version INTEGER NOT NULL DEFAULT 1,
+  UNIQUE (tenant_id, name)
+) STRICT;
+
 -- Skill revisions are immutable. Disabling a skill also blocks old bindings.
 CREATE TABLE IF NOT EXISTS skills (
   id TEXT PRIMARY KEY,

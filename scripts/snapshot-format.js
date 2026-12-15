@@ -28,6 +28,7 @@ const groups = [
     'skill_offers', 'tool_calls', 'tool_reconciliations'],
   ['space_sources'],
   ['chat_task_events'],
+  ['tenant_models'],
 ];
 
 export function snapshotFormat(db) {

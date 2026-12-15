@@ -45,6 +45,7 @@ test('在线备份含 WAL，恢复到新库保留版本、有效权限、审计�
   db.prepare("INSERT INTO sandbox_instances(id,tenant_id,space_id,provider,handle,expires_at) VALUES('old',?,?,'docker','legacy',1)").run(...info);
   db.prepare("INSERT INTO agent_tools VALUES(?,?,'notify','abc',1,1)").run(...info);
   const feed = await post(root + '/sources', { name: '手册', kind: 'api', url: 'https://docs.example.org/feed', token: 'backup-credential' });
+  const model = await post('/models', { name: '文档问答', model: 'chat', url: 'https://api.example.org/chat', key: 'backup-model-secret' });
   const connection = await post(path + '/connectors', { ...scope, version: 2, source_key: feed.id });
   const binding = path + '/connectors/' + connection.id;
   db.prepare('UPDATE data_connections SET expires_at=? WHERE id=?').run(Date.now()+600000, connection.id);
@@ -67,6 +68,7 @@ test('在线备份含 WAL，恢复到新库保留版本、有效权限、审计�
     assert.equal((await stat(file)).mode & 0o777, 0o600);
     const bytes = await readFile(file);
     assert.equal(bytes.includes('backup-credential'), false);
+    assert.equal(bytes.includes('backup-model-secret'), false);
     await cli(original, 'verify', file);
     await cli(original, 'restore', file, start.path);
     assert.equal((await stat(start.path)).mode & 0o777, 0o600);
@@ -86,6 +88,9 @@ test('在线备份含 WAL，恢复到新库保留版本、有效权限、审计�
     assert.equal(fresh.prepare('SELECT provider FROM sandbox_settings').get().provider, null);
     assert.equal(fresh.prepare('SELECT expires_at FROM data_connections').get().expires_at, null);
     assert.equal(fresh.prepare('SELECT length(token) AS n FROM space_sources WHERE id=?').get(feed.id).n, 0);
+    const restoredModel = fresh.prepare('SELECT enabled, length(token) AS n FROM tenant_models WHERE id=?').get(model.id);
+    assert.equal(restoredModel.enabled, 0);
+    assert.equal(restoredModel.n, 0);
     assert.equal(fresh.prepare('SELECT enabled FROM agent_tools').get().enabled, 0);
     assert.equal(fresh.prepare('SELECT allow_model FROM agent_policies').get().allow_model, 0);
     const restored = fresh.prepare('SELECT * FROM spaces WHERE id=?').get(space_id);

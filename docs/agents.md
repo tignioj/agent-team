@@ -152,7 +152,24 @@ with open("result.csv", "w", encoding="utf-8", newline="") as output:
 
 ## 可选模型服务
 
-不配置模型也能使用本地摘录。模型模式由部署方提供一个可信的、兼容 Chat Completions 请求体的完整 HTTP 端点。企业 ID 可由企业管理员在「企业成员」页查看。服务端使用环境变量，项目不会主动读取 .env 文件。
+### 在界面添加和选择模型
+
+1. 企业管理员打开「企业管理 → 模型管理 → 添加模型」。填入便于成员辨认的显示名称、服务商要求的模型标识（请求中的 `model` 值）和完整的 Chat Completions 接口地址，例如 `https://model.example.org/v1/chat/completions`。需要 Bearer 认证时，单独填写 API Key。保存后立即生效。可以重复添加，同一地址可配多个模型标识。
+2. 空间所有者在「技能与配额 → 资源控制」勾选「允许模型处理空间资料」，点击「保存策略」。调用空间、Agent 所属空间和资料来源空间均须允许模型处理。单个 Agent 的模型能力也须开启。
+3. 在「资源库」新建或编辑 Agent，选择「执行引擎 → 模型生成」，在「选择模型」中指定一个模型，保存。每个 Agent 版本独立保存模型绑定。选择「本地摘录」时无需配置模型。
+4. 运行前核对模型名称，逐次确认发送范围。提取检索词、生成回答、沙箱脚本生成和群内任务都使用该 Agent 版本绑定的模型。运行时无法临时指定其他模型或接口。
+
+模型管理页支持编辑、停用、启用和删除。编辑会影响所有绑定该条目的 Agent，包括已共享版本。只想更改一个 Agent 时，请在该 Agent 的编辑页切换。运行期间发生配置变动时，后续请求和结果保存会被阻止。停用后重新启用可恢复原绑定。删除后即使添加同名模型，也需重新选择。不可用的模型不会触发自动切换。
+
+可直接填写公网、内网或本机的 HTTP 和 HTTPS 地址，例如 `http://model.local:3000/v1/chat/completions`，无需设置环境变量。请求由同域服务端发出，域名需要在服务端能解析，`localhost` 指向运行同域服务的主机或容器。地址中不能包含账号、密码、查询参数或片段。模型请求不跟随重定向。
+
+HTTP 会明文传输 API Key 和请求内容，请仅在可信网络中使用。每家企业的管理员都可以配置服务端能访问的内网地址。多企业部署时，请通过网络策略隔离不应被模型请求访问的内部服务。
+
+管理员可查看接口地址，普通成员只能看到模型名称和标识等选择信息。API Key 加密保存，不会回显。编辑时留空保留原值，勾选「移除已保存的 API Key」可清除凭据。更换地址时须重新填写或明确移除原密钥。
+
+### 兼容原部署模型
+
+已通过环境变量配置的模型会在指定企业显示为只读的「部署默认模型」。原来没有模型 ID 的 Agent 仍使用它。企业 ID 可在「企业成员」页查看，服务端不会主动读取 .env 文件。
 
 ```sh
 export AGENT_MODEL_TENANT_ID=替换为获准的企业ID
@@ -162,12 +179,14 @@ export AGENT_MODEL_NAME=替换为部署的模型名
 npm start
 ```
 
-只对指定企业开放。未单独设置模型企业 ID 时沿用 OIDC_TENANT_ID。模型端点使用 HTTPS，回环地址也支持 HTTP。客户端不能改地址和凭据，服务端拒绝重定向。所有相关空间在「资源控制」开启模型处理后，调用者仍需在每次执行时确认。一次任务至多发起两次非流式请求，每次超时 30 秒、响应体最多 256 KiB。请求包含 model、messages、max_tokens 和 stream。规划阶段的 max_tokens 为 160，回答阶段为 2048。服务应返回 choices[0].message.content 文本。
+未单独设置模型企业 ID 时沿用 `OIDC_TENANT_ID`。环境变量仅用于部署默认模型。界面添加的模型独立配置凭据，即使地址相同也不会沿用环境变量中的密钥。
+
+一次任务至多发起两次非流式请求，每次超时 30 秒、响应体最多 256 KiB。请求包含 model、messages、max_tokens 和 stream。规划阶段的 max_tokens 为 160，回答阶段为 2048。服务应返回 choices[0].message.content 文本。
 
 ## 验证
 
 ```sh
-node --test test/agents.test.js test/agent-members.test.js test/agent-activity.test.js test/agent-stop.test.js test/report.test.js
+node --test test/models.test.js test/agents.test.js test/agent-members.test.js test/agent-activity.test.js test/agent-stop.test.js test/report.test.js
 node --test test/chats.test.js test/chat-ui.test.js test/sandbox.test.js test/sandbox-providers.test.js
 node --test test/conversations.test.js test/chat-tasks.test.js test/agent-files.test.js test/tools.test.js
 ```

@@ -1,7 +1,7 @@
 import React, { lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Building2, Check, ChevronDown, CircleAlert, FolderClosed, LayoutDashboard, Library, LogOut, Menu,
+  Building2, Check, ChevronDown, CircleAlert, Cpu, FolderClosed, LayoutDashboard, Library, LogOut, Menu,
   MessagesSquare, Network, Plug, Puzzle, Plus, RefreshCw, ScrollText, Users, UsersRound, X,
 } from 'lucide-react';
 import './style.css';
@@ -16,6 +16,7 @@ const Skills = lazy(() => import('./Skills.jsx'));
 const Chats = lazy(() => import('./Chats.jsx'));
 const AuditPage = lazy(() => import('./Audit.jsx'));
 const UsersPage = lazy(() => import('./Accounts.jsx').then(m => ({ default: m.UsersPage })));
+const Models = lazy(() => import('./Models.jsx'));
 const HubsPage = lazy(() => import('./Governance.jsx').then(m => ({ default: m.HubsPage })));
 const MembersPage = lazy(() => import('./Governance.jsx').then(m => ({ default: m.MembersPage })));
 const Connectors = lazy(() => import('./Connectors.jsx'));
@@ -24,7 +25,7 @@ const navigation = [
   ['workbench', '工作台', LayoutDashboard],
   ['resources', '资源库', Library], ['chats', '群聊', MessagesSquare], ['sources', '数据源与 MCP', Plug],
   ['skills', '技能与配额', Puzzle], ['members', '空间成员', Users],
-  ['hubs', '共享空间', Network], ['users', '企业成员', UsersRound], ['audit', '审计日志', ScrollText],
+  ['hubs', '共享空间', Network], ['users', '企业成员', UsersRound], ['models', '模型管理', Cpu], ['audit', '审计日志', ScrollText],
 ];
 
 function Workspace({ data, refresh, notify }) {
@@ -42,6 +43,7 @@ function Workspace({ data, refresh, notify }) {
   const manager = ['owner', 'admin'].includes(space?.role);
   const visible = navigation.filter(([key]) => {
     if (key === 'sources') return manager;
+    if (key === 'models') return user.is_admin;
     if (key === 'audit') return user.is_admin || manager;
     return !['skills', 'chats', 'workbench'].includes(key) || space;
   });
@@ -179,6 +181,7 @@ function Workspace({ data, refresh, notify }) {
         {current === 'members' && <MembersPage {...common} />}
         {current === 'hubs' && <HubsPage {...common} />}
         {current === 'users' && <UsersPage {...common} />}
+        {current === 'models' && <Models data={data} notify={notify} />}
         {current === 'audit' && <AuditPage {...common} />}
         </Section>
       </div>

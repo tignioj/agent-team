@@ -154,7 +154,7 @@ function detail(req) {
     const blocked = !chat.can_set_access && deniedIds.has(req.user.id) ? '群内已禁止调用'
       : !resource.can_run ? '没有运行权限' : !agent ? '尚未配置 Agent' : agent.blocked;
     agents.push({ id, name, version, engine: agent?.engine, can_run: !blocked, blocked,
-      sandbox: agent?.sandbox, sources_count: agent?.sources_count,
+      sandbox: agent?.sandbox, model: agent?.model, sources_count: agent?.sources_count,
       denied_ids: chat.can_set_access ? participants.filter(m => m.role !== 'owner' && deniedIds.has(m.id)).map(m => m.id) : [] });
   }
   const reader = messagesFor(req, visible);
@@ -169,7 +169,8 @@ function detail(req) {
 async function send(req, res) {
   const body = req.body;
   const agentId = body.agent_id;
-  const allowed = agentId == null ? ['content', 'reply_to'] : ['content', 'agent_id', 'version', 'confirm_model', 'q', 'use_sandbox', 'sandbox_version', 'reply_to', 'include_quote'];
+  const allowed = agentId == null ? ['content', 'reply_to'] : ['content', 'agent_id', 'version', 'confirm_model', 'model_version',
+    'q', 'use_sandbox', 'sandbox_version', 'reply_to', 'include_quote'];
   if (Object.keys(body).some(k => k !== 'chat_version' && !allowed.includes(k))) fail(400, '群聊消息包含不支持的字段');
   if (agentId == null) {
     return res.json(withSession(req, () => {
@@ -196,7 +197,7 @@ async function send(req, res) {
   });
   req.params.id = agentId;
   req.body = { space_id: req.params.spaceId, version: body.version, task: content, confirm_model: body.confirm_model,
-    use_sandbox: body.use_sandbox, sandbox_version: body.sandbox_version,
+    use_sandbox: body.use_sandbox, sandbox_version: body.sandbox_version, model_version: body.model_version,
     q: body.use_sandbox ? undefined : body.q || (config?.engine === 'local' ? content : undefined) };
   const result = await runAgent(req, {
     sessionId: chat.id + ':' + chat.version,
