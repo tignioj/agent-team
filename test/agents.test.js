@@ -29,6 +29,41 @@ async function fixture(t, prefix) {
   return { ...tools, owner, member, space, policy, local, create, kb, docs, first, doc, config, input };
 }
 
+test('Agent 改名保留原配置和历史名称，已共享版本在重新发布后才更新', async t => {
+  const { call, owner, member, local, create, config, input } = await fixture(t, 'rename');
+  const agent = await create('agent', '售后助手', config);
+  const path = '/resources/' + agent.id;
+  const hub = await call(owner.cookie, 'POST', '/hubs', { ...local, name: '协作' });
+  const shared = { ...local, shared_id: hub.id };
+  const grant = await call(owner.cookie, 'POST', path + '/grants', {
+    shared_id: hub.id, resource_version: 1, access: 'write',
+  });
+  const read = scope => call(owner.cookie, 'GET', path + '?' + new URLSearchParams(scope));
+  const before = await read(local);
+  const update = { ...local, version: 1, name: '  保修顾问  ' };
+  for (const name of ['  ', '长'.repeat(81), null]) {
+    await call(member.cookie, 'PUT', path, { ...update, name }, 400);
+  }
+  await call(member.cookie, 'PUT', path, { ...update, ...shared, content: '简介' }, 403);
+  await call(owner.cookie, 'PUT', path + '/members/' + member.id, { version: 0, access: 'read' });
+  await call(member.cookie, 'PUT', path, update, 403);
+  await call(owner.cookie, 'PUT', path, { ...update, agent: { sources: [] } }, 400);
+  assert.deepEqual(await call(owner.cookie, 'PUT', path, update), { id: agent.id, version: 2 });
+  await call(owner.cookie, 'PUT', path, { ...update, name: '过期修改' }, 409);
+  const latest = await read(local);
+  assert.equal(latest.name, '保修顾问');
+  assert.equal(latest.content, before.content);
+  assert.deepEqual(latest.agent.config, before.agent.config);
+  assert.equal((await read({ ...local, version: 1 })).name, before.name);
+  assert.equal((await read(shared)).name, before.name);
+  const search = scope => call(member.cookie, 'GET', '/resources?' + new URLSearchParams({ ...scope, q: latest.name }));
+  assert.deepEqual((await search(local)).map(row => row.id), [agent.id]);
+  assert.deepEqual(await search(shared), []);
+  await call(owner.cookie, 'PUT', '/grants/' + grant.id, { version: grant.version, resource_version: 2 });
+  assert.equal((await read(shared)).name, latest.name);
+  assert.match((await call(owner.cookie, 'POST', path + '/runs', { ...input, version: 2 })).answer, /保修期/);
+});
+
 test('技能版本、配置校验、运行预算和本空间产物的权限继承', async t => {
   const { call, db, owner, member, space, local, create, kb, docs, config, input, policy } = await fixture(t, 'skill');
   const skills = space + '/skills';

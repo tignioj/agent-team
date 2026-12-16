@@ -19,13 +19,16 @@ const statuses = { completed: '已完成', failed: '失败', running: '运行中
 const stages = { plan: '提取关键词', search: '检索资料', generate: '模型生成', sandbox: '沙箱执行' };
 const keyFor = source => source.id + '/' + (source.shared_id ?? '');
 
-export function AgentFields({ context, resource, initialSource, onReady, createLibrary }) {
+export function AgentFields({ context, resource, initialSource, onReady, createLibrary, renaming }) {
   const original = resource?.agent?.config;
   const [options, setOptions] = useState(null);
   const [error, setError] = useState('');
-  const [config, setConfig] = useState(original ?? { engine: 'local', instructions: '', outputs: [],
-    sources: initialSource ? [initialSource] : [], skill: null, max_results: 5, search_mode: 'hybrid' });
-  const change = values => setConfig(c => ({ ...c, ...values }));
+  const [draft, setDraft] = useState(null);
+  const config = draft ?? original ?? { engine: 'local', instructions: '', outputs: [],
+    sources: initialSource ? [initialSource] : [], skill: null, max_results: 5, search_mode: 'hybrid' };
+  const change = values => setDraft({ ...config, ...values });
+  // Let the server copy untouched bindings even if a model or source is unavailable.
+  const keepConfig = renaming && !draft;
   useEffect(() => {
     let active = true;
     api('/spaces/' + context.space_id + '/agent-options').then(data => {
@@ -50,7 +53,7 @@ export function AgentFields({ context, resource, initialSource, onReady, createL
   const modelId = config.model_id ?? (original?.engine === 'model' ? 'env' : '');
   const models = options?.models ?? [];
   const selected = models.find(item => item.id === modelId);
-  const ready = bindingsReady && !aliasIssue && (config.engine !== 'model' || !!selected || !options?.models);
+  const ready = keepConfig || (bindingsReady && !aliasIssue && (config.engine !== 'model' || !!selected || !options?.models));
   useLayoutEffect(() => { onReady(ready); }, [ready, onReady]);
   if (error) return <p className="error">{error}</p>;
   if (!options) return <p className="muted">正在加载可用能力…</p>;
@@ -66,7 +69,7 @@ export function AgentFields({ context, resource, initialSource, onReady, createL
   const saved = { ...config, model_id: config.engine === 'model' ? selected?.id : undefined,
     ...(localScript && { skill: null, skills: undefined }) };
   return <>
-    <input type="hidden" name="agent" value={JSON.stringify(saved)} />
+    {!keepConfig && <input type="hidden" name="agent" value={JSON.stringify(saved)} />}
     <div className="form-grid">
       <label className="field">执行引擎
         <select value={config.engine} onChange={e => change({ engine: e.target.value,
@@ -76,7 +79,7 @@ export function AgentFields({ context, resource, initialSource, onReady, createL
         </select>
       </label>
       {config.engine === 'model' && options.models && <label className="field">选择模型
-        <select required value={selected?.id ?? ''} onChange={e => change({ model_id: e.target.value })}>
+        <select required={!keepConfig} value={selected?.id ?? ''} onChange={e => change({ model_id: e.target.value })}>
           <option disabled value="">{modelId ? '原模型不可用，请重新选择' : '请选择模型'}</option>
           {models.map(item => <option value={item.id} key={item.id}>{item.name} · {item.model}</option>)}
         </select>

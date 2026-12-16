@@ -35,6 +35,7 @@ function ResourceIcon({ kind }) {
 function Editor({ resource, createKb, createAgent, initialSource, suggestedName, createLibrary, context, onClose, onSave }) {
   const [kind, setKind] = useState(resource?.kind || (createAgent ? 'agent' : 'kb'));
   const [ready, setReady] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const [started, setStarted] = useState(null);
   const kb = kind === 'kb';
   const shared = !!context.shared_id;
@@ -43,24 +44,24 @@ function Editor({ resource, createKb, createAgent, initialSource, suggestedName,
   const title = !resource ? (createKb ? '新建知识库' : createAgent ? '新建 Agent' : '新建资源')
     : kb ? (shared ? '修订知识库简介' : '编辑知识库') : shared ? '提交修订' : agent ? '编辑 Agent' : '编辑资源';
   async function save(values) {
-    if (configure) {
-      if (!values.agent) throw new Error('请等待配置加载完成');
-      values.agent = JSON.parse(values.agent);
-    }
+    if (configure && !renaming && !values.agent) throw new Error('请等待配置加载完成');
+    if (values.agent) values.agent = JSON.parse(values.agent);
     const result = await api(resource ? '/resources/' + resource.id : '/resources', {
       method: resource ? 'PUT' : 'POST',
       body: { ...values, ...context, version: resource?.version, kind: resource ? undefined : kind },
     });
     onSave(result, kind, started);
   }
-  const editingName = kb && !shared && (createKb || !!resource);
+  const editingName = !shared && (createKb || (resource && (kb || agent)));
   return <Modal title={title} wide={!createKb} onClose={onClose}>
     <Form onSave={save} disabled={configure && !ready}
       submitLabel={!resource ? (kb ? '创建知识库' : agent ? '创建 Agent' : '创建资源') : shared ? '提交审核' : '保存新版本'} onCancel={onClose}>
       {editingName ? <>
-        <label className="field">知识库名称<input name="name" autoFocus maxLength="80" defaultValue={resource?.name}
-          placeholder="例如，产品使用手册" required /></label>
-        {resource && <p className="muted small-text">名称和简介随版本保存。更新共享版本后，其他空间才能看到改动。</p>}
+        <label className="field">{agent ? 'Agent 名称' : '知识库名称'}
+          <input name="name" autoFocus maxLength="80" defaultValue={resource?.name}
+            onChange={agent ? e => setRenaming(e.target.value.trim() !== resource.name) : undefined}
+            placeholder={agent ? '例如，售后问答助手' : '例如，产品使用手册'} required /></label>
+        {resource && <p className="muted small-text">名称和简介随版本保存。{agent && '个人对话保留在原版本。'}更新共享版本后，其他空间才能看到改动。</p>}
       </> : !resource ? <div className={createAgent ? undefined : 'form-grid'}>
         <label className="field">资源名称<input name="name" autoFocus maxLength="80" defaultValue={suggestedName} placeholder="输入名称" required /></label>
         {!createAgent && <label className="field">资源类型<select value={kind} onChange={e => { setKind(e.target.value); setReady(false); }}>
@@ -71,8 +72,8 @@ function Editor({ resource, createKb, createAgent, initialSource, suggestedName,
         <textarea key={kind} name="content" rows={kb ? 5 : agent ? 2 : 10} maxLength="65536"
           autoFocus={!!resource && !editingName} defaultValue={resource?.content}
           placeholder={kb ? '介绍资料范围和使用场景' : agent ? '说明适用场景，请勿填写密钥' : kind === 'app' ? '输入可供检索、分组和统计的文本资料' : '输入文本或 Markdown'} /></label>
-      {configure && <AgentFields {...{ context, resource, initialSource, createLibrary }} onReady={setReady} />}
-      {agent && !configure && <p className="muted small-text">当前只能更改简介，原有执行配置将保留。</p>}
+      {configure && <AgentFields {...{ context, resource, initialSource, createLibrary, renaming }} onReady={setReady} />}
+      {agent && !configure && <p className="muted small-text">当前只能更改{shared ? '简介' : '名称和简介'}，原有执行配置将保留。</p>}
       {kb && <p className="muted small-text">简介对有权访问知识库的成员可见。{!resource && '创建后可导入文本、PDF、Word 或 Excel 文档。'}</p>}
       {createKb && <div>
         <label className="row"><input type="checkbox" checked={started !== null}

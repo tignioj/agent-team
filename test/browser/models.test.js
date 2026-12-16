@@ -83,8 +83,16 @@ test('企业管理员维护模型，空间所有者创建和切换 Agent 模型�
   assert.equal(await select.inputValue(), '');
   assert.equal(await select.locator('option:checked').innerText(), '原模型不可用，请重新选择');
   assert.ok(await button(dialog, '保存新版本').isDisabled());
+  await dialog.getByLabel('Agent 名称').fill('服务咨询');
+  await button(dialog, '保存新版本').click();
+  await owner.getByRole('heading', { name: '服务咨询' }).waitFor();
+  await owner.getByText(/所选模型不可用/).waitFor();
+  await button(owner, '编辑 Agent').click();
+  assert.equal(await select.locator('option:checked').innerText(), '原模型不可用，请重新选择');
+  await dialog.getByLabel('Agent 名称').fill('本地咨询');
   await dialog.getByLabel('执行引擎').selectOption('local');
   await button(dialog, '保存新版本').click();
+  await owner.getByRole('heading', { name: '本地咨询' }).waitFor();
   await run.getByLabel('检索关键词', { exact: true }).waitFor();
   await button(admin, '删除 综合分析').click();
   await button(form, '确认删除').click();

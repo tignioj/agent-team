@@ -62,20 +62,24 @@ function editResource(req) {
   const resource = requireResource(user, path, req.params.id);
   if (!resource.can_write) fail(403, '没有该资源的写入权限');
   checkVersion(resource, body.version);
-  const content = contentOf(body);
+  const agent = resource.kind === 'agent';
 
   if (path.shared_id) {
+    if (agent && body.name !== undefined) fail(403, '仅来源空间可修改 Agent 名称');
     if (body.agent !== undefined) fail(403, '共享修订只允许更改简介，能力由来源空间管理');
-    return submitDraft(req, path, resource, content);
+    return submitDraft(req, path, resource, contentOf(body));
   }
 
   if (body.agent !== undefined && !resource.can_configure) fail(403, '无法更改该 Agent 的能力配置');
-  if (resource.kind === 'kb' && body.name !== undefined) {
+  const content = agent && body.name !== undefined && body.content === undefined
+    ? readVersion(user, resource.id, resource.version) : contentOf(body);
+  if ((resource.kind === 'kb' || agent) && body.name !== undefined) {
+    const name = requiredText(body.name, agent ? 'Agent 名称' : '知识库名称');
     db.prepare('UPDATE resources SET name = ? WHERE tenant_id = ? AND id = ?')
-      .run(requiredText(body.name, '知识库名称'), user.tenant_id, resource.id);
+      .run(name, user.tenant_id, resource.id);
   }
   const result = recordVersion(user, resource.id, resource.version + 1, content);
-  if (resource.kind === 'agent') saveAgentVersion(user, path, resource.id, result.version, body.agent);
+  if (agent) saveAgentVersion(user, path, resource.id, result.version, body.agent);
   audit(req, 'resource.update', { ...path, resource_id: resource.id, version: result.version });
   return result;
 }
